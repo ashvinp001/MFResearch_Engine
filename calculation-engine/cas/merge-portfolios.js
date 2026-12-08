@@ -14,13 +14,35 @@
  * One statement is returned unchanged. Pure: nothing is fetched or guessed.
  */
 
-import { holdingKey } from "../model/portfolio.schema.js";
 import { toPaise } from "./parse-values.js";
 
 const rupees = (paise) => (paise === null ? null : (paise / 100).toFixed(2));
 const sumRaw = (values) => (values.some((v) => toPaise(v) === null) ? null : values.reduce((t, v) => t + toPaise(v), 0));
 const later = (a, b) => (a && b ? (a > b ? a : b) : a ?? b);
 const earlier = (a, b) => (a && b ? (a < b ? a : b) : a ?? b);
+/** Statements further apart than this (days) get a warning: an older one may still list a fund sold since. */
+export const STALE_GAP_DAYS = 31;
+const daysApart = (a, b) => Math.round(Math.abs(Date.parse(b) - Date.parse(a)) / 86400000);
+
+/**
+ * The folio as a matchable number: spaces removed and the "/ check digits" part dropped, because the formats print one
+ * folio differently (CAMS "8812345 / 12", NSDL "8812345/12", sometimes "8812345").
+ */
+export function folioBase(folio) {
+  const text = String(folio ?? "").replace(/\s+/g, "").toUpperCase();
+  return text.split("/")[0] || null;
+}
+
+/** Fund (ISIN, else the printed scheme name) + folio. null when the fund cannot be told: such a row is never matched. */
+function mergeKey(holding) {
+  const fund = holding.isin ?? (holding.schemeName ? holding.schemeName.replace(/\s+/g, " ").trim().toUpperCase() : null);
+  return fund ? `${fund}|${folioBase(holding.folio) ?? ""}` : null;
+}
+
+const sameUnits = (a, b) => (a.units === null || a.units === undefined || b.units === null || b.units === undefined
+  ? a.raw?.units === b.raw?.units
+  : Math.abs(Number(a.units) - Number(b.units)) < 0.0005);
+
 const pansOf = (p) => [...new Set([p.investor?.pan, ...(p.investor?.pans ?? []), ...p.holdings.map((h) => h.pan)].filter(Boolean).map((x) => String(x).toUpperCase()))];
 
 export function mergePortfolios(list) {
@@ -32,20 +54,37 @@ export function mergePortfolios(list) {
   const label = (i) => `Statement ${i + 1}`;
   const notes = [];
 
-  // Holdings: one per ISIN + folio, from the latest statement that prints it.
+  // Holdings: one per fund + folio, from the latest statement that prints it. Only holdings of DIFFERENT statements are
+  // matched: two rows of one statement are always kept, exactly as that statement printed them.
+  const warnings = [];
   const byKey = new Map();
+  let unique = 0;
   statements.forEach((p, i) => {
+    const asOf = p.source?.statementAsOf ?? null;
     for (const holding of p.holdings) {
-      const key = holdingKey(holding);
-      const seen = byKey.get(key);
-      if (!seen) { byKey.set(key, { holding, i, asOf: p.source?.statementAsOf ?? null }); continue; }
-      const asOf = p.source?.statementAsOf ?? null;
+      const key = mergeKey(holding);
+      const seen = key ? byKey.get(key) : null;
+      if (!key || !seen || seen.i === i) { byKey.set(key && !seen ? key : `#${unique++}`, { holding, i, asOf }); continue; }
+      const name = holding.schemeName ?? holding.isin;
+      // No folio printed (units held in a demat account): the same fund in two statements is the same holding only when
+      // the units match — otherwise it may be a second demat account, so both are kept and the advisor is asked to check.
+      if (!folioBase(holding.folio) && !sameUnits(seen.holding, holding)) {
+        warnings.push(`${name} (held in demat) is in both ${label(seen.i)} and ${label(i)} with different units; both are counted. If it is the same holding, remove the older statement.`);
+        byKey.set(`#${unique++}`, { holding, i, asOf });
+        continue;
+      }
       const takeNew = asOf && (!seen.asOf || asOf > seen.asOf);
-      notes.push(`${holding.schemeName ?? holding.isin}${holding.folio ? ` (folio ${holding.folio})` : ""} is in both ${label(seen.i)} and ${label(i)}; it is counted once, from ${takeNew ? label(i) : label(seen.i)}${takeNew || seen.asOf !== asOf ? " (the later statement)" : ""}.`);
+      notes.push(`${name}${holding.folio ? ` (folio ${holding.folio})` : ""} is in both ${label(seen.i)} and ${label(i)}; it is counted once, from ${takeNew ? label(i) : label(seen.i)}${takeNew || seen.asOf !== asOf ? " (the later statement)" : ""}.`);
       if (takeNew) byKey.set(key, { holding, i, asOf });
     }
   });
   const holdings = [...byKey.values()].map((x) => x.holding);
+
+  // Statements far apart in date: a fund sold after the older one may still be counted from it.
+  const dates = statements.map((p) => p.source?.statementAsOf ?? null).filter(Boolean).sort();
+  if (dates.length > 1 && daysApart(dates[0], dates[dates.length - 1]) > STALE_GAP_DAYS) {
+    warnings.push(`The statements are ${daysApart(dates[0], dates[dates.length - 1])} days apart (${dates[0]} and ${dates[dates.length - 1]}). A fund sold after the older statement may still be counted from it — use statements of about the same date.`);
+  }
 
   // Investor: the first statement's details; every PAN and every distinct name.
   const names = [...new Set(investors.map((x) => x.name).filter(Boolean))];
@@ -90,8 +129,10 @@ export function mergePortfolios(list) {
   });
   for (const c of checks.values()) if (c.passed) c.detail = statements.find((p) => p.integrity?.checks?.some((x) => x.name === c.name))?.integrity.checks.find((x) => x.name === c.name)?.detail ?? "";
   // Same labels as the joined checks, so statementProblems (copy.js) still tells an AMC problem from a warning.
-  const warnings = statements.flatMap((p, i) => (p.integrity?.warnings ?? []).map((w) => `${label(i)}: ${w}`));
-  const status = statements.some((p) => p.integrity?.status !== "ok") ? "needs_review" : "ok";
+  // The combining warnings (demat units differ, statements far apart) come first, and send the advisor to the check list.
+  const combining = warnings.length;
+  warnings.push(...statements.flatMap((p, i) => (p.integrity?.warnings ?? []).map((w) => `${label(i)}: ${w}`)));
+  const status = combining || statements.some((p) => p.integrity?.status !== "ok") ? "needs_review" : "ok";
 
   const sources = statements.map((p) => p.source ?? {});
   const portfolio = {

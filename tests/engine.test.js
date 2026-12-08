@@ -330,6 +330,17 @@ test("Snapshot: redeemed (zero-unit) holdings are never listed", () => {
   eq([s.holdings.rows.length, s.fundCount], [12, 12]);
   eq(s.holdings.rows.some((r) => r.isin === p.holdings[0].isin && r.name === p.holdings[0].schemeName), false);
 });
+test("Snapshot: one fund in two folios (e.g. two CAS of one client) is one row — values added, totals unchanged", () => {
+  const base = buildSnapshot(samplePortfolio(), null);
+  const p = samplePortfolio();
+  const first = p.holdings[0];
+  p.holdings.push({ ...first, folio: "SECOND/1", raw: { ...first.raw } });   // the same ISIN in another folio
+  const s = buildSnapshot(p, null);
+  const row = s.holdings.rows.find((r) => r.isin === first.isin);
+  eq([s.holdings.rows.length, s.holdings.rows.filter((r) => r.isin === first.isin).length], [13, 1]);
+  eq([row.current, row.invested], [base.holdings.rows.find((r) => r.isin === first.isin).current * 2, base.holdings.rows.find((r) => r.isin === first.isin).invested * 2]);
+  eq(s.holdings.rows.reduce((t, r) => t + r.weightPct, 0).toFixed(2), "100.00");
+});
 test("Snapshot: topN option still folds the rest into 'Other holdings'", () => {
   const s = buildSnapshot(samplePortfolio(), null, { topN: 6 });
   eq([s.holdings.rows.length, s.holdings.otherCount], [6, 7]);
@@ -2183,6 +2194,41 @@ test("v2.5 M1: two CAS of one client are combined into one portfolio — a folio
   const other = mergePortfolios([a, statement("2026-11-28", "ZZZZZ9999Z", [["INF9", "99", "500.00"]])]);
   eq([other.differentInvestors, other.portfolio.investor.pans.length], [true, 2]);
   eq(mergePortfolios([a]).portfolio, a);   // one statement: unchanged
+});
+
+test("v2.6 MC1: multi-CAS — folio printed differently matches, demat units differ kept + flagged, far-apart dates flagged", () => {
+  const statement = (asOf, format, rows) => {
+    const p = createPortfolio(format, `${asOf}.pdf`);
+    p.source.statementAsOf = asOf;
+    p.investor.pan = "ABCDE1234F"; p.investor.pans = ["ABCDE1234F"];
+    for (const [isin, folio, units, value] of rows) {
+      const hld = createHolding();
+      Object.assign(hld, { isin, folio, units, schemeName: `Fund ${isin}`, status: "active" });
+      hld.raw.units = String(units); hld.raw.marketValue = value; hld.marketValue = Number(value);
+      p.holdings.push(hld);
+    }
+    p.integrity.checks = [{ name: "TOTALS_RECONCILE", passed: true, detail: "ok" }];
+    return p;
+  };
+  // CAMS "8812345 / 12" and NSDL "8812345/12" (and a bare "9104567" vs "9104567 / 0") are one folio each.
+  const cams = statement("2026-11-20", "CAMS_KFINTECH", [["INF1", "8812345 / 12", 10, "1000.00"], ["INF2", "9104567 / 0", 5, "500.00"]]);
+  const nsdl = statement("2026-11-25", "NSDL", [["INF1", "8812345/12", 10, "1010.00"], ["INF2", "9104567", 5, "505.00"]]);
+  let m = mergePortfolios([cams, nsdl]);
+  eq([m.portfolio.holdings.length, m.notes.length, m.portfolio.integrity.status], [2, 2, "ok"]);
+  eq(m.portfolio.holdings.map((x) => x.raw.marketValue), ["1010.00", "505.00"]);   // the later statement's figures
+  // Same ISIN, different folios: two holdings.
+  m = mergePortfolios([cams, statement("2026-11-25", "NSDL", [["INF1", "7777777/1", 3, "300.00"]])]);
+  eq(m.portfolio.holdings.length, 3);
+  // Demat (no folio): same units → once; different units → both kept, advisor asked to check.
+  const demat = (asOf, units) => statement(asOf, "CDSL", [["INF5", null, units, "100.00"]]);
+  eq(mergePortfolios([demat("2026-11-20", 7), demat("2026-11-25", 7)]).portfolio.holdings.length, 1);
+  m = mergePortfolios([demat("2026-11-20", 7), demat("2026-11-25", 9)]);
+  eq([m.portfolio.holdings.length, m.portfolio.integrity.status, m.portfolio.integrity.warnings.length], [2, "needs_review", 1]);
+  // Two rows of ONE statement are never merged.
+  eq(mergePortfolios([statement("2026-11-20", "CDSL", [["INF5", null, 7, "1"], ["INF5", null, 7, "1"]]), demat("2026-11-20", 1)]).portfolio.holdings.length, 3);
+  // Statements more than a month apart: flagged.
+  m = mergePortfolios([cams, statement("2027-01-10", "NSDL", [["INF3", "1", 1, "1.00"]])]);
+  eq([m.portfolio.integrity.status, /days apart/.test(m.portfolio.integrity.warnings[0])], ["needs_review", true]);
 });
 
 test("v2.5 F1: scan fixes — arbitrage gap, stale index funds, one fund counted once, overseas stays overseas", () => {

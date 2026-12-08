@@ -44,6 +44,9 @@ const REPORTS = [
   },
 ];
 
+/** Statements of one client combined in one run (e.g. CAMS + KFintech, NSDL, CDSL). */
+const MAX_STATEMENTS = 5;
+
 export function createUploadScreen({ onAnalyze, onFileSelected }) {
   /** One entry per statement: { file, needsPassword, checking, unreadable, input, passwordField, note, label, row } */
   let entries = [];
@@ -89,6 +92,10 @@ export function createUploadScreen({ onAnalyze, onFileSelected }) {
     setStatus(files.every(isPdf) ? "" : "Only PDF files can be added. Please choose the client's CAS PDF.", "negative");
     for (const file of files.filter(isPdf)) {
       if (entries.some((e) => e.file.name === file.name && e.file.size === file.size)) continue;
+      if (entries.length >= MAX_STATEMENTS) {
+        setStatus(`Up to ${MAX_STATEMENTS} statements of one client can be combined. Remove one to add another.`, "negative");
+        break;
+      }
       const input = h("input", { type: "password", class: "ds-input", autocomplete: "off", placeholder: "Password set by the client, or the client's PAN" });
       const passwordField = h("div", { class: "app-password", hidden: true },
         h("label", { class: "ds-label" }, Icon("lock", { size: 14 }), " This statement is password-protected"), input);

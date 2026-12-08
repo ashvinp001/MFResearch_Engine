@@ -32,14 +32,36 @@ function row(name, isin, investedPaise, currentPaise, totalPaise) {
   };
 }
 
+/**
+ * One row per fund: the same ISIN held in several folios (often from several CAS of one client) is consolidated —
+ * values added in paise; invested is known only when every folio printed it. Different plans keep their own rows.
+ */
+function consolidate(items) {
+  const byIsin = new Map();
+  const out = [];
+  for (const item of items) {
+    const isin = item.holding.isin;
+    const seen = isin ? byIsin.get(isin) : null;
+    if (!seen) {
+      const entry = { ...item };
+      if (isin) byIsin.set(isin, entry);
+      out.push(entry);
+      continue;
+    }
+    seen.current += item.current;
+    seen.invested = seen.invested === null || item.invested === null ? null : seen.invested + item.invested;
+  }
+  return out;
+}
+
 export function buildSnapshot(portfolio, fundData = null, { topN = DEFAULT_TOP_N } = {}) {
-  const active = portfolio.holdings
+  const active = consolidate(portfolio.holdings
     .filter((holding) => holding.status === "active" && toPaise(holding.raw.marketValue) !== null)
     .map((holding) => ({
       holding,
       current: toPaise(holding.raw.marketValue),
       invested: toPaise(holding.raw.costValue),
-    }))
+    })))
     .sort((p, q) => q.current - p.current || (p.holding.schemeName ?? "").localeCompare(q.holding.schemeName ?? ""));
 
   const totalCurrent = active.reduce((sum, item) => sum + item.current, 0);
