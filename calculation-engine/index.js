@@ -30,6 +30,7 @@ import { isValidIsin } from "./identity/isin.js";
 export { SCORECARD } from "./config.js";
 export { CasError, CAS_ERROR } from "./errors.js";
 export { probePdf } from "./cas/extract-text.js";
+export { mergePortfolios } from "./cas/merge-portfolios.js";
 export { CAS_FORMAT } from "./cas/detect-format.js";
 export { FLAG } from "./cas/validate.js";
 export { isValidIsin } from "./identity/isin.js";
@@ -43,7 +44,8 @@ export {
 } from "./portfolio-analyzer/report-profile.js";
 export { categoryFromText, classifyFund, FUND_CATEGORY } from "./portfolio-analyzer/fund-category.js";
 export { autoRecommend } from "./portfolio-analyzer/auto-recommendation.js";
-export { gradeFund, engineOf, creditQuality, isSectorPassive } from "./portfolio-analyzer/fund-grading.js";
+export { gradeFund, engineOf, creditQuality, isSectorPassive, fundCallOf, gradeYoungSmall } from "./portfolio-analyzer/fund-grading.js";
+export { shortFundName, directTwins, fundKey } from "./portfolio-analyzer/fund-names.js";
 export { fundOverlap } from "./portfolio-analyzer/fund-overlap.js";
 export { allocatePortfolio } from "./portfolio-analyzer/recommended-portfolio.js";
 export { buildSnapshot } from "./portfolio-analyzer/snapshot.js";

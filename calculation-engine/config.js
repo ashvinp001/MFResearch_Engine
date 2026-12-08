@@ -43,7 +43,7 @@ export const PORTFOLIO_ANALYTICS = Object.freeze({
 
 // Recommendation_Logic.md — automatic Invest / Hold / Sell pre-selection. Percent / percentage points.
 export const RECOMMENDATION = Object.freeze({
-  version: "2.3",
+  version: "2.6",
   highOverlapPct: 50,        // two active equity funds holding this share of the same stocks = largely the same exposure
   overlapMinMeasures: 4,     // the overlap comparison needs at least this many measures both funds have
   sectorLagPp: 2.0,          // a sector index this far a year behind NIFTY 500 on 3Y and 5Y (and behind on 1Y) = not performing
@@ -51,6 +51,7 @@ export const RECOMMENDATION = Object.freeze({
   equityGapPp: 1.0,          // T: 3Y and 5Y both this far below the category median = persistent under-performance
   debtGapPp: 0.3,            // T for debt funds (spreads between debt funds are small)
   duplicateGapPp: 0.5,       // a fund behind its category and its benchmark by this much gives way to a stronger fund of its category
+  duplicateGapDebtPp: 0.15,  // v2.5: the same for debt / arbitrage (half their 0.3 gap, as 0.5 is half of the equity 1.0)
   benchmarkGapPp: 1.0,       // B: 3Y and 5Y both this far behind the fund's own benchmark = clearly behind it
   passiveTrackingPp: 1.0,    // an index fund / ETF trailing its index by more than this a year (3Y) tracks poorly
   consistencyGood: 65,       // % of rolling 3Y windows at or above the category median
@@ -60,7 +61,6 @@ export const RECOMMENDATION = Object.freeze({
   creditWeak: 60,
   creditUnknownMax: 10,      // more unrated (non-government) debt than this % → credit quality unknown
   creditEventDayPct: -1.0,   // a one-day fall worse than this in a short / medium debt fund → REVIEW
-  investMaxWeightPct: 20,    // a STRONG fund already above this share of the portfolio → HOLD, not INVEST
   oneYearShortTermMonths: [6, 3], // 1-year rule (young funds only): "decent in the short term" = at or above the category median over 6M or 3M
   investMin1yExcessPp: -5.0, // a STRONG fund trailing its category's 1Y median by more than this (a sharp fall) → HOLD
   // v2.3 (owner): a fund whose rating is pending (under 3 years of NAVs) and below this share of the portfolio is decided
@@ -69,18 +69,37 @@ export const RECOMMENDATION = Object.freeze({
   youngLaunchHoldPct: 15,    // …under a year old (equity / sectoral): absolute return since launch above this → Hold, else Sell
   staleDays: 7,              // peer statistics older than this vs the fund's NAV date → REVIEW
   elssLockYears: 3,
-  // amcPct: one fund house at most this share (owner, v2.1: 25%; in a portfolio of fewer than 4 funds, its equal share).
-  flags: Object.freeze({ amcPct: 25, thematicPct: 15, goldSilverPct: 15, overseasPct: 30 }),
+  // amcPct: one fund house at most this share (owner, v2.6: 50%; in a portfolio of 1 fund, all of it). Above it plus the
+  // sell buffer, the extra is partly sold and moved to other fund houses. v2.6 (owner): there is no limit on one fund.
+  // v2.6 Moderate model (owner, 05-Dec-2026): sector / theme, gold / silver, overseas and hybrid at most 10% each.
+  flags: Object.freeze({ amcPct: 50, thematicPct: 10, goldSilverPct: 10, overseasPct: 10, hybridPct: 10 }),
   // Portfolio fit (v1.4): the ideal fund count is the Diversification range for the portfolio's value.
   fit: Object.freeze({
     smallShareOfAverage: 0.25, // small holding = below this × the average fund share at the ideal maximum (100 / max)
-    overseasSuggestPct: 10,    // v2.3: the only overseas fund, kept however small — new money suggested to bring it to this share
-    cleanupMaxPct: 5,          // v2.2 (owner): a fund at or below this share of the portfolio is sold to consolidate, whatever its record
+    overseasSuggestPct: 5,     // v2.3: the only overseas fund, kept however small (v2.6: the Moderate model's 5%)
+    // v2.6 (owner, 05-Dec-2026): the clean-up is spread over the quarterly reviews — exits made only to tidy the portfolio
+    // (small holdings, fund count) are at most this share of the funds held per review (rounded up, at least 1).
+    cleanupShareOfFunds: 1 / 3,
+    // v2.6 (owner: more partial sales, a gentler clean-up): a large fund exited only for the fund count is half sold now
+    // and the rest at the next review (phaseLargeExits, from phaseMinPct).
+    phaseLargeExits: true,
+    phaseMinPct: 10,           // v2.6: only a holding of 10%+ is sold in two halves (a big sale spread over two quarters);
+                               // a smaller one exits in one go (measured: 5% and 10% give the same balance overall)
+    // v2.6 (owner) small holdings, by how many funds are held. More than cleanupManyFunds: a fund at or below
+    // cleanupMaxPct is sold unless its own record is Strong (a Strong one stays Invest / Hold). Otherwise: a fund at or
+    // below cleanupFewPct is sold to consolidate, whatever its record; between that and cleanupMaxPct it keeps its call.
+    cleanupMaxPct: 5,
+    cleanupFewPct: 3,
+    cleanupKeepStrong: false,  // true: a Strong fund is never cleaned up for being small, at any number of funds
+    cleanupManyFunds: 20,
+    overseasMaxFunds: 3,       // v2.6 (owner): overseas funds at most 3 (and 30% together); the extra, weakest first, exit
     passiveMaxFunds: 3,        // equity index funds / ETFs (not gold / silver / debt) a portfolio needs at most…
     passiveMaxFundsSmall: 2,   // …or this many when its ideal maximum is ≤ smallPortfolioIdealMax funds
     smallPortfolioIdealMax: 6,
     debtMaxFunds: 2,           // debt + arbitrage funds a portfolio needs at most (owner: very few)…
     debtMaxFundsSmall: 1,      // …or this many when its ideal maximum is ≤ 4 funds
+    // v2.6 (owner): when EVERY fund of a kind the client holds (debt, arbitrage, gold, silver) is weak, all are sold
+    // and the best fund of that category is suggested by name (categoryPicks). Otherwise the usual limits apply.
     trackingSamePp: 0.5,       // index funds whose tracking differs by less than this (pp a year) are equal; the larger holding is kept
     passiveMaxPct: 20,         // equity index funds / ETFs together at most this share of the portfolio
     bestShare: 0.6,            // two funds sharing a limit: the clearly better one's share (alike: equal)
@@ -88,14 +107,45 @@ export const RECOMMENDATION = Object.freeze({
     passiveSuggestPct: 10,     // every index fund exited: this share suggested into one that tracks well
     reviewSellMaxPct: 25,      // consolidation is staged: fund-count exits sell at most this share of the portfolio per review
     minTrimPct: 1.0,           // a partial sale smaller than this share of the portfolio is not worth the transaction and tax
-    // Large / Mid / Small reference for the equity, by basket (capBasket: the lower of what risk and horizon allow).
-    // categoryMaxPct (v2.1): the most the funds of one AMFI category may hold together, in % of the whole portfolio,
-    // shared by performance (equal, or bestShare when one of two is clearly better). Large Cap is the core: no cap.
+    // v2.6 (owner) the same 3% buffer on both sides of every limit (theme, gold / silver, overseas, index funds; the fund
+    // house has the Invest side only — its partial sale starts right above 50%): Invest only with more than investRoomPct of room below the limit (12.5% against 15% is not Invest); a
+    // partial sale only when the holding is at least sellBufferPct above the limit, and then down to the limit. In
+    // between, Invest becomes Hold and every other call stays. In a large portfolio the sell buffer is at most
+    // sellBufferMaxRupees (₹), so a big sum is never left above a limit.
+    investRoomPct: 3.0,
+    sellBufferPct: 3.0,
+    sellBufferMaxRupees: 500000,
+    // v2.6 (owner): a STRONG fund is not partly sold for a limit — it is held (no new money) while new money goes elsewhere
+    // and closes the gap. Only when its group is more than this far above the limit is it cut (back to the limit).
+    strongTolerancePp: 10,
+    // v2.6 (owner, 05-Dec-2026): softer Hold for new money on the mix — a fund is held back only when the segment it adds
+    // to is more than this many points above its share (SIPs and new money elsewhere bring it down over time).
+    mixHoldAbovePp: 15,
+    // Large / Mid / Small mix of the equity, measured on the stocks inside the funds (capBasket: the lower of what risk
+    // and horizon allow). v2.6 (owner): the mix itself is the limit — there is no separate Mid / Small Cap fund cap.
+    // A segment at or above its share takes no new money; Mid or Small 3% or more above it → the weaker funds of that
+    // segment are partly sold back to it (Large is the core: never sold for the mix).
     capBaskets: Object.freeze([
-      Object.freeze({ label: "Conservative", large: 65, mid: 25, small: 10, categoryMaxPct: Object.freeze({ "Mid Cap Fund": 15, "Small Cap Fund": 10 }) }),
-      Object.freeze({ label: "Balanced", large: 50, mid: 30, small: 20, categoryMaxPct: Object.freeze({ "Mid Cap Fund": 25, "Small Cap Fund": 15 }) }),
-      Object.freeze({ label: "Growth", large: 35, mid: 35, small: 30, categoryMaxPct: Object.freeze({ "Mid Cap Fund": 30, "Small Cap Fund": 20 }) }),
+      Object.freeze({ label: "Conservative", large: 65, mid: 25, small: 10 }),
+      Object.freeze({ label: "Balanced", large: 50, mid: 30, small: 20 }),
+      // v2.6 (owner): "Growth" is now Moderate Growth at 40 / 35 / 25, the default; Aggressive added at 25 / 35 / 40.
+      Object.freeze({ label: "Moderate Growth", large: 40, mid: 35, small: 25 }),
+      Object.freeze({ label: "Aggressive", large: 25, mid: 35, small: 40 }),
     ]),
+    defaultBasket: 2,          // v2.6 (owner, 05-Dec-2026): every client is measured against Moderate Growth
+    // v2.6 Moderate model for the whole portfolio (owner): % of the portfolio — target and range. Equity and debt guide
+    // new money only (Portfolio gaps), never a sale: selling equity would need new money in debt (not allowed), and
+    // moving a client's debt into equity changes their risk — the advisor's decision. Far outside (more than
+    // modelFarPp beyond the range) the gaps point says what to do over the coming reviews. The satellite caps (sector,
+    // gold, overseas, hybrid: flags) are limits like any other.
+    modelFarPp: 10,
+    model: Object.freeze({
+      equity: Object.freeze({ target: 70, min: 65, max: 75 }),
+      hybrid: Object.freeze({ target: 5, min: 0, max: 10 }),
+      debt: Object.freeze({ target: 15, min: 10, max: 20 }),
+      goldSilver: Object.freeze({ target: 5, min: 0, max: 10 }),
+      overseas: Object.freeze({ target: 5, min: 0, max: 10 }),
+    }),
   }),
 });
 
@@ -107,8 +157,8 @@ export const SCORECARD = Object.freeze({
   conditions: Object.freeze({
     minHistoryYears: 3,      // a fund needs this much NAV history to be rated (new funds / NFOs: Not rated); 2 to 10
     maxNavAgeDays: 7,        // latest NAV at most this many days before the category's data date
-    minPeers: 5,             // a category is ranked only with at least this many eligible funds; a measure only
-                             // when at least this many eligible funds have it
+    minPeers: 4,             // a category is ranked only with at least this many eligible funds; a measure only
+                             // when at least this many eligible funds have it (4 covers small SEBI categories like Contra)
     minAumCr: 500,           // AUM (₹ crore, scheme level) at least this; AUM not published → Not rated
   }),
   // Risk window: 36 monthly returns (E12); 24 when minHistoryYears is 2, for every fund alike (fund-scorecard.js windowOf).

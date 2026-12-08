@@ -153,21 +153,49 @@ const benchName = (row) => row.benchmark ?? "its benchmark";
 const className = (row) => (/^index funds?$/i.test(row.category ?? "") ? "index fund" : row.category ?? "core");
 const aClass = (row) => `${/^[aeiou]/i.test(className(row)) ? "an" : "a"} ${className(row)}`;
 const IN_LINE_PP = 1;   // within ±1 pp over 1Y the fund is described as in line with its benchmark
+const formatRupees = (x) => `₹${Math.round(x).toLocaleString("en-IN")}`;
 
 /**
- * Section 05 / Way Forward commentary for one fund.
+ * Why a fund whose own record is strong is held, not added to (v2.5: the fund call is Invest, this portfolio says Hold).
+ * Client wording, by the rule that decided it; null when the rule is not one of these.
+ */
+function holdWhy(call) {
+  switch (call.ruleId) {
+    case "fit-amc-limit": return "its fund house already manages close to the most of your portfolio we suggest for one fund house";
+    case "fit-mix-limit": return "your portfolio already holds as much of its market-cap segment (large, mid or small caps) as suits your risk profile, so new money goes to the other segments first";
+    case "fit-theme-limit": return "your sector / theme, gold or overseas funds are already at their limit";
+    case "fit-index-limit": return "your index funds / ETFs are already at their limit";
+    case "fit-limit-held": return "a portfolio limit applies to it";
+    case "elss-no-new-money": return "as a tax-saver (ELSS) fund, any new money would be locked in for three years";
+    case "strong-1y-lag": return "it has fallen sharply behind its category over the last year";
+    case "strong-not-best": return "another fund you hold in the same category ranks higher and takes the new money";
+    case "overlap-strong-weaker": return "it holds largely the same stocks as a stronger fund you own";
+    case "passive-same-index": return "another fund you hold on the same index ranks higher";
+    case "advisor-hold": return "we have agreed to hold it for now";
+    default: return null;
+  }
+}
+
+/**
+ * Section 05 / Way Forward commentary for one fund — short, plain and in the client's terms (v2.5: the fund's short name,
+ * the fund's own record first, then what this portfolio needs).
  * hasRecommended: false when the advisor skipped the recommended portfolio, so the
  * text never points to a Prosperr Recommended Portfolio that is not in the report.
  */
-const formatRupees = (x) => `₹${Math.round(x).toLocaleString("en-IN")}`;
-
 export function fundCommentary(row, verdict, { hasRecommended = true } = {}) {
+  const name = row.shortName ?? row.name;
   const r1 = row.returns?.r1y;
   const b1 = row.benchmarkReturns?.r1y;
   const hasData = typeof r1 === "number" && typeof b1 === "number";
   const edge = hasData ? r1 - b1 : null;
   const precious = row.assetClass === "goldSilver";
   const call = row.call ?? {};
+  // v2.6 (owner): a call the advisor chose has its own reason, written for that call from the fund's numbers.
+  if (call.advisorText) {   // the call is attached only when it matches the verdict shown (detailed-report.js)
+    return hasRecommended ? call.advisorText : call.advisorText.replace(/the Prosperr Recommended Portfolio/g, "the funds marked Invest");
+  }
+  // v2.6: the logic's own plain Invest / Hold — its best points, or what is good and what holds it back.
+  if (call.clientText && (verdict === "invest" || verdict === "hold")) return call.clientText;
 
   // The one-year comparison, stated as it is: ahead / in line / behind its own benchmark.
   const yearVs = () => (edge > IN_LINE_PP
@@ -175,29 +203,35 @@ export function fundCommentary(row, verdict, { hasRecommended = true } = {}) {
     : edge < -IN_LINE_PP
       ? `behind ${benchName(row)} over the last year (${pct1(r1)} vs ${pct1(b1)}, ${signed1(edge)})`
       : `in line with ${benchName(row)} over the last year (${pct1(r1)} vs ${pct1(b1)})`);
-  const lead = hasData ? `${row.name} is ${yearVs()}; ` : `${row.name}: `;
+  const lead = hasData ? `${name} is ${yearVs()}; ` : `${name}: `;
   if (verdict === "invest") {
     if (hasData && edge > IN_LINE_PP) {
-      return `${row.name} has outperformed ${benchName(row)} over the last year (${pct1(r1)} vs ${pct1(b1)}, ${signed1(edge)}). Supported by a consistent longer-term record, it remains a high-conviction ${className(row)} holding and is our preferred destination for fresh investment.`;
+      return `${name} has beaten ${benchName(row)} over the last year (${pct1(r1)} vs ${pct1(b1)}, ${signed1(edge)}), backed by a consistent longer-term record. It remains a high-conviction ${className(row)} holding and our preferred choice for fresh investment.`;
     }
     return hasData
-      ? `${lead}its longer-term record makes it ${aClass(row)} holding to build on, and it is suitable for fresh investment.`
-      : `${row.name} is recommended for fresh investment on the strength of its record against its category and benchmark.`;
+      ? `${lead}its longer-term record against its category and benchmark is strong, making it ${aClass(row)} holding to build on and suitable for fresh investment.`
+      : `${name} has a strong record against its category and benchmark and is recommended for fresh investment.`;
   }
   if (verdict === "hold") {
     if (precious) {
-      return `${row.name} continues to serve its purpose as a gold / silver allocation${typeof r1 === "number" ? ` (1Y ${pct1(r1)})` : ""}, adding stability and diversification; an equity index is not its benchmark. We recommend holding the current position.`;
+      return `${name} serves its purpose as your gold / silver allocation${typeof r1 === "number" ? ` (1Y ${pct1(r1)})` : ""}, adding stability and diversification; an equity index is not its benchmark. We recommend holding the current position.`;
+    }
+    // v2.5: a strong fund held for a portfolio reason — the fund is good; the portfolio does not need more of it now.
+    const why = holdWhy(call);
+    if (why) {
+      const strong = call.fund?.call === "invest" || call.grade === "STRONG";
+      return `${lead}${strong ? "its own record is strong, but " : ""}${why}. We recommend holding the current position, with fresh investment directed to the funds marked Invest.`;
     }
     // v2.3: a small fund whose rating is pending, held on its last year.
     if (call.ruleId === "young-1y-in-line") {
-      return `${lead}with less than three years of record its rating is still pending, but over the last year it is in line with or ahead of its peers, so we recommend holding the current position, with fresh investment directed to the funds marked Invest.`;
+      return `${lead}with less than three years of record its rating is still pending, but over the last year it is in line with or ahead of its peers. We recommend holding the current position, with fresh investment directed to the funds marked Invest.`;
     }
     if (call.ruleId === "young-new-in-line") {
-      return `${row.name} was launched less than a year ago and has done well since launch, so we recommend holding the current position while its record builds, with fresh investment directed to the funds marked Invest.`;
+      return `${name} was launched less than a year ago and has done well since launch. We recommend holding the current position while its record builds, with fresh investment directed to the funds marked Invest.`;
     }
     return hasData
       ? `${lead}we recommend holding the current position, with fresh investment directed to the funds marked Invest.`
-      : `We recommend holding ${row.name} at its current position, with fresh investment directed to the funds marked Invest.`;
+      : `We recommend holding ${name} at its current position, with fresh investment directed to the funds marked Invest.`;
   }
   if (verdict === "sell") {
     // Each claim only when it is the actual basis of the call: a portfolio-fit exit is about consolidation, and
@@ -209,39 +243,50 @@ export function fundCommentary(row, verdict, { hasRecommended = true } = {}) {
     const named = chosen && !hasRecommended ? chosen.replace(/the Prosperr Recommended Portfolio/g, "the funds marked Invest") : chosen;
     const redeploy = named ?? fallback;
     const oneFund = named && !(call.moveSplit?.length > 1) ? named : null;
+    const goodFund = call.fund?.call === "invest" || call.grade === "STRONG";
+    if (call.trim) {
+      // v2.5: a partial exit — the fund stays; only part of it is sold. v2.6: why depends on the rule (or the advisor).
+      const stays = `${hasData ? "it" : "It"} stays in your portfolio${goodFund ? " and remains a good fund" : ""}`;
+      const sale = `bring it down to ${call.trim.toPct.toFixed(1)}% of the portfolio by selling about ${formatRupees(call.trim.amount)}, and move that money to ${redeploy}. The rest stays invested.`;
+      if (call.trim.limit === "advisor-partial") return `${lead}${stays}. We recommend a partial sale: ${sale}`;
+      if (call.trim.limit === "count-phase") return `${lead}${stays} for now. To bring your portfolio to fewer, stronger funds, we recommend selling half of it in this review — ${sale.replace(/ The rest stays invested\.$/, "")} — and the rest at the next review.`;
+      if (call.trim.limit === "mix") return `${lead}${stays}, but its market-cap segment is more than 3 points above the share that suits your risk profile. We recommend a partial sale: ${sale}`;
+      if (call.trim.limit === "amc") return `${lead}${stays}, but its fund house holds more of your portfolio than the most we suggest for one fund house. We recommend a partial sale of the extra: ${sale}`;
+      return `${lead}${stays}, but at ${call.trim.fromPct.toFixed(1)}% of the portfolio it is above its limit. We recommend a partial sale: ${sale}`;
+    }
     if (call.ruleId === "fit-small") {
       // v2.2: a clean-up, not a view on the fund — the record is stated, then why it goes.
-      const good = call.grade === "STRONG" ? " The fund itself has a good record; this is only to tidy and consolidate the portfolio, not a view on the fund." : "";
+      const good = goodFund ? " The fund itself has a good record; this is only to tidy and consolidate the portfolio, not a view on the fund." : "";
       const size = typeof call.fundWeightPct === "number" ? ` at ${call.fundWeightPct.toFixed(1)}% of the portfolio` : "";
       return `${lead}${hasData ? "however, " : ""}${size ? `${size.trim()} it` : "it"} is too small a holding to make a difference to the portfolio's results.${good} We recommend exiting it and consolidating the proceeds into ${redeploy}.`;
     }
-    if (call.trim) {
-      return `${lead}it stays in the portfolio, but we recommend reducing it from ${call.trim.fromPct.toFixed(1)}% to ${call.trim.toPct.toFixed(1)}% of the portfolio (see the Suggestion Box), releasing about ${formatRupees(call.trim.amount)} for ${redeploy}.`;
+    if (call.ruleId === "advisor-sell") {
+      return `${lead}${hasData ? "we" : "We"} recommend exiting it and redeploying the proceeds into ${redeploy}.`;
     }
     if (call.stage === "portfolio") {
-      return `${lead}we recommend exiting it to consolidate the portfolio into fewer, stronger funds (see the Suggestion Box) and redeploying the proceeds into ${redeploy}.`;
+      return `${lead}${goodFund ? "the fund itself is sound, but " : ""}we recommend exiting it to consolidate the portfolio into fewer, stronger funds, and redeploying the proceeds into ${redeploy}.`;
     }
     if (call.ruleId === "overlap-weaker" || call.ruleId === "weakest-in-category") {
-      return `${lead}it largely duplicates ${oneFund ?? "a stronger fund held in the portfolio"}${call.ruleId === "overlap-weaker" ? ", holding many of the same stocks" : " in the same category"}, which has the better record. We recommend consolidating into ${redeploy}.`;
+      return `${lead}it largely duplicates ${oneFund ?? "a stronger fund you hold"}${call.ruleId === "overlap-weaker" ? ", holding many of the same stocks" : " in the same category"}, which has the better record. We recommend consolidating into ${redeploy}.`;
     }
     if (call.ruleId === "young-1y-behind") {
       return `${lead}with less than three years of record its rating is still pending, and over the last year it is behind its peers. We recommend exiting and redeploying the proceeds into ${redeploy}.`;
     }
     if (call.ruleId === "young-new-behind") {
-      return `${row.name} was launched less than a year ago and has not yet delivered the return we look for since launch. We recommend exiting and redeploying the proceeds into ${redeploy}.`;
+      return `${name} was launched less than a year ago and has not yet delivered the return we look for since launch. We recommend exiting and redeploying the proceeds into ${redeploy}.`;
     }
     if (call.ruleId === "young-1y-no-recovery") {
       return `${lead}with less than three years of record, it ranks in the bottom quarter of its category over the past year and has not recovered over the last three to six months. We recommend exiting and redeploying the proceeds into ${redeploy}.`;
     }
     if (hasData && edge >= 0 && call.grade !== "WEAK") {
-      return `${row.name} is ${yearVs()}. We recommend exiting it and redeploying the proceeds into ${redeploy}.`;
+      return `${name} is ${yearVs()}. We recommend exiting it and redeploying the proceeds into ${redeploy}.`;
     }
     if (hasData && edge >= 0) {
-      return `${row.name} returned ${pct1(r1)} over the last year (vs ${pct1(b1)} for ${benchName(row)}), but its longer-term record trails its peers on a consistent basis, and we see better risk-adjusted opportunities in the same ${className(row)} space. We recommend exiting and redeploying the proceeds into ${redeploy}.`;
+      return `${name} returned ${pct1(r1)} over the last year (vs ${pct1(b1)} for ${benchName(row)}), but over the longer term it trails its peers on a consistent basis, and we see better risk-adjusted options in the same ${className(row)} space. We recommend exiting and redeploying the proceeds into ${redeploy}.`;
     }
     return hasData
-      ? `${row.name} has lagged ${benchName(row)} over the last year (${pct1(r1)} vs ${pct1(b1)})${call.grade === "WEAK" ? " and trails its peers over the longer term" : ""}. We recommend exiting and redeploying the proceeds into ${redeploy}.`
-      : `We recommend exiting ${row.name} and redeploying the proceeds into ${hasRecommended ? "the Prosperr Recommended Portfolio" : "higher-conviction funds"}.`;
+      ? `${name} has lagged ${benchName(row)} over the last year (${pct1(r1)} vs ${pct1(b1)})${call.grade === "WEAK" ? " and trails its peers over the longer term" : ""}. We recommend exiting and redeploying the proceeds into ${redeploy}.`
+      : `We recommend exiting ${name} and redeploying the proceeds into ${hasRecommended ? "the Prosperr Recommended Portfolio" : "higher-conviction funds"}.`;
   }
-  return `${row.name} — recommendation not set.`;
+  return `${name} — recommendation not set.`;
 }

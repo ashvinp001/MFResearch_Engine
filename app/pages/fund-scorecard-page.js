@@ -2,10 +2,9 @@
  * Fund Scorecard — internal research: every fund of a category rated 0–100 and ranked (engine research/fund-scorecard.js),
  * shown beside the Recommendation Logic's grade for the same fund (fund-grading.js gradeFund).
  *
- * renderFundScorecardPage(view)
- *   Category tabs (Equity) · plan switch · summary · top three · ranked list (each row opens every measure with its
- *   value and percentile) · funds not rated, with the reason · weights & conditions (editable on the owner's PC only;
- *   the server refuses changes from anywhere else) · model check (back-test) · method.
+ * renderFundScorecardPage(view, slug)
+ *   #/fund-scorecard            Home: Equity section with category cards; click → that category's scorecard.
+ *   #/fund-scorecard/<slug>     Category: plan switch · summary · top three · ranked list · weights & conditions · model check · method.
  */
 
 import { h } from "../../design-system/components/dom.js";
@@ -13,13 +12,15 @@ import { Icon } from "../../design-system/components/icons.js";
 import { backtestCategory, gradeFund, lastMove, quarterlyQuartiles, recentPoints, resolveSettings, SCORECARD, SCORECARD_PILLARS, scoreCategory, scoreIndexCategory } from "../../calculation-engine/index.js";
 import { loadScorecardSettings } from "../shared/market-data.js";
 import { DASH, formatDate } from "../shared/format.js";
+import { ROUTES } from "../shared/site-config.js";
 import { EQUITY_CATEGORIES } from "./fund-research/research-config.js";
 import { OWN_INDEX_CATEGORIES, scorecardData } from "./fund-scorecard/scorecard-data.js";
 import { openPasswordDialog, openSettingsDialog } from "./fund-scorecard/settings-dialog.js";
-import { INDEX_CARD, INDEX_GROUPS, INDEX_SCORECARD, SCORECARD_LIVE } from "./fund-scorecard/scorecard-config.js";
+import { HOME_SECTIONS, HYBRID_CATEGORIES, INDEX_CARD, INDEX_GROUPS, INDEX_SCORECARD, SCORECARD_LIVE } from "./fund-scorecard/scorecard-config.js";
 import { indexCloses, liveBand } from "../shared/live-band.js";
 import { openFundDialog } from "./fund-scorecard/fund-dialog.js";
 import { formatMeasure, quartilePill } from "./fund-scorecard/scorecard-parts.js";
+import { groupBySector, sectorComparison, sectorOverview, sectorTabs } from "./fund-scorecard/sector-view.js";
 
 const PLANS = ["Regular", "Direct"];
 const PILLAR_COLOR = { returns: "blue", riskAdjusted: "violet", benchmark: "teal", volatility: "amber", downside: "red", consistency: "green", quality: "steel",
@@ -89,8 +90,65 @@ const CONDITION_TEXT = {
   minAumCr: (v) => `AUM at least ₹${Number(v).toLocaleString("en-IN")} Cr (scheme level)`,
 };
 
-export function renderFundScorecardPage(view) {
-  const state = { category: EQUITY_CATEGORIES[0], plan: "Regular", settingsInfo: null, open: new Set() };
+/** Fund Scorecard home — all asset-class sections with their category cards. */
+function renderFundScorecardHome(view) {
+  const live = liveBand();
+  const BASE = ROUTES.FUND_SCORECARD;
+
+  const catCard = (c) => {
+    const isLive = SCORECARD_LIVE.has(c.slug);
+    const attrs = { style: { "--accent": `var(--${c.accent})` } };
+    const inner = [
+      h("span", { class: "fsc-cat-card-icon" }, Icon(c.icon, { size: 20, strokeWidth: 1.9 })),
+      h("span", { class: "fsc-cat-card-text" }, h("b", {}, c.name), h("small", {}, c.sub)),
+    ];
+    return isLive
+      ? h("a", { ...attrs, class: "fsc-cat-card", href: `${BASE}/${c.slug}` }, ...inner)
+      : h("span", { ...attrs, class: "fsc-cat-card is-soon", title: `${c.name} — mapping in progress` }, ...inner,
+          h("span", { class: "fsc-cat-card-soon" }, Icon("lock", { size: 11, strokeWidth: 2.4 })));
+  };
+
+  const sections = HOME_SECTIONS.map((s) => {
+    const heading = h("div", { class: "fsc-home-heading" },
+      h("span", { class: "fsc-home-label" }, Icon(s.icon, { size: 15, strokeWidth: 2 }), s.title),
+      h("p", {}, s.text));
+    if (s.categories === "index") {
+      // Index Funds: preview the families as 3 cards on the home page; clicking any → dedicated Index Funds page
+      const familyCards = INDEX_GROUPS.map((g) => {
+        const tone = g.family === "broad" ? "navy" : g.family === "factor" ? "violet" : "teal";
+        const icon = g.family === "broad" ? "building" : g.family === "factor" ? "sparkle" : "pie";
+        return h("a", { class: "fsc-cat-card", href: `${BASE}/index-funds`, style: { "--accent": `var(--${tone})` } },
+          h("span", { class: "fsc-cat-card-icon" }, Icon(icon, { size: 20, strokeWidth: 1.9 })),
+          h("span", { class: "fsc-cat-card-text" }, h("b", {}, g.title), h("small", {}, `${g.items.length} ${g.items.length === 1 ? "index" : "indices"}`)));
+      });
+      return h("section", { class: "fsc-home-section" }, heading, h("div", { class: "fsc-cat-cards" }, ...familyCards));
+    }
+    return h("section", { class: "fsc-home-section" }, heading, h("div", { class: "fsc-cat-cards" }, ...s.categories.map(catCard)));
+  });
+
+  view.replaceChildren(h("main", { class: "fsc" },
+    h("section", { class: "site-band frx-band" },
+      live.layer,
+      h("div", { class: "site-band-inner live-band-row" },
+        h("div", {},
+          h("div", { class: "ds-eyebrow" }, "Fund Research"),
+          h("h1", {}, "Fund Scorecard"),
+          h("p", { class: "frx-band-text" }, "Every fund rated within its SEBI category on returns, risk-adjusted return, benchmark, volatility, downside, consistency and fund quality — normalised, weighted and ranked.")),
+        h("div", { class: "live-band-end" }, live.pulse, h("span", { class: "fsc-internal" }, Icon("lock", { size: 14 }), "Internal use only")))),
+    live.ticker,
+    h("div", { class: "home-container fsc-body" }, ...sections)));
+}
+
+const isHybrid = (c) => HYBRID_CATEGORIES.some((h) => h.slug === c?.slug);
+
+export function renderFundScorecardPage(view, slug = null) {
+  const fromSlug = slug
+    ? (slug === "index-funds" ? INDEX_SCORECARD[0]
+      : EQUITY_CATEGORIES.find((c) => c.slug === slug) ?? HYBRID_CATEGORIES.find((c) => c.slug === slug) ?? INDEX_SCORECARD.find((c) => c.slug === slug) ?? null)
+    : null;
+  if (!slug) { renderFundScorecardHome(view); return; }
+  const defaultCat = fromSlug ?? EQUITY_CATEGORIES[0];
+  const state = { category: defaultCat, plan: "Regular", settingsInfo: null, open: new Set(), sector: null };
   const chips = h("div", { class: "fsc-chips" });
   const head = h("div", { class: "fsc-head" });
   const results = h("div", { class: "fsc-results" });
@@ -107,31 +165,34 @@ export function renderFundScorecardPage(view) {
     });
   }
 
-  // Category selector: the live categories as colour cards; the rest in a quieter "mapping in progress" row.
+  // Category selector: the live categories as colour cards. Equity page shows equity; hybrid shows hybrid; index shows index groups.
   function drawChips() {
-    const pick = (c) => () => { if (state.category !== c) { state.category = c; state.open.clear(); drawChips(); load(); } };
-    const live = EQUITY_CATEGORIES.filter((c) => SCORECARD_LIVE.has(c.slug));
-    const soon = EQUITY_CATEGORIES.filter((c) => !SCORECARD_LIVE.has(c.slug));
+    const pick = (c) => () => { if (state.category !== c) { state.category = c; state.sector = null; state.open.clear(); drawChips(); load(); } };
+    // Index Funds page: show only the index group tabs (no equity chips)
+    if (isIndex(state.category)) {
+      chips.replaceChildren(
+        h("div", { class: "fsc-idx-row", role: "tablist", "aria-label": "Index" },
+          INDEX_GROUPS.map((g) => h("section", { class: `fsc-idx-group is-${g.family}`, style: { "--tiles": g.items.length } },
+            h("h3", {}, g.label),
+            h("div", { class: "fsc-idx-tiles" }, g.items.map((c) => indexTile(c, c === state.category, state.indexCloses?.[c.code]?.series, pick(c))))))));
+      return;
+    }
+    const inHybrid = isHybrid(state.category);
+    const chipList = inHybrid ? HYBRID_CATEGORIES : EQUITY_CATEGORIES;
+    const liveCats = chipList.filter((c) => SCORECARD_LIVE.has(c.slug));
+    const soonCats = chipList.filter((c) => !SCORECARD_LIVE.has(c.slug));
     const card = (c, on, sub, onclick, i) => h("button", { type: "button", role: "tab", class: `fsc-cat-card${on ? " is-on" : ""}`, "aria-selected": String(on),
       style: { "--accent": `var(--${c.accent})` },
       onclick: () => { onclick(); waveFrom(i); } },
       h("span", { class: "fsc-cat-card-icon" }, Icon(c.icon, { size: 20, strokeWidth: 1.9 })),
       h("span", { class: "fsc-cat-card-text" }, h("b", {}, c.name), h("small", {}, sub)),
       on ? h("span", { class: "fsc-cat-card-check" }, Icon("check", { size: 14, strokeWidth: 3 })) : null);
-    const indexOn = isIndex(state.category);
-    // replaceChildren would print a null as the text "null": the rows that are not shown are left out.
     chips.replaceChildren(...[
       h("div", { class: "fsc-cat-cards", role: "tablist", "aria-label": "Category" },
-        live.map((c, i) => card(c, c === state.category, `vs ${c.benchmark.name}`, pick(c), i)),
-        card(INDEX_CARD, indexOn, indexOn ? `${state.category.name} · ${INDEX_CARD.note}` : `${INDEX_SCORECARD.length} indices · ${INDEX_CARD.note}`,
-          indexOn ? () => {} : pick(INDEX_SCORECARD[0]), live.length)),
-      // Index Funds: its sub-categories (the tracked indices), compact and grouped by family.
-      indexOn ? h("div", { class: "fsc-idx-row", role: "tablist", "aria-label": "Index" }, INDEX_GROUPS.map((g) => h("section", { class: `fsc-idx-group is-${g.family}`, style: { "--tiles": g.items.length } },
-        h("h3", {}, g.label),
-        h("div", { class: "fsc-idx-tiles" }, g.items.map((c) => indexTile(c, c === state.category, state.indexCloses?.[c.code]?.series, pick(c))))))) : null,
-      soon.length ? h("div", { class: "fsc-soon-row" },
+        liveCats.map((c, i) => card(c, c === state.category, `vs ${c.benchmark.name}`, pick(c), i))),
+      soonCats.length ? h("div", { class: "fsc-soon-row" },
         h("span", { class: "fsc-soon-label" }, Icon("refresh", { size: 13, strokeWidth: 2.2 }), "Mapping in progress"),
-        soon.map((c) => h("button", { type: "button", role: "tab", class: `fsc-soon-pill${c === state.category ? " is-on" : ""}`, "aria-selected": String(c === state.category),
+        soonCats.map((c) => h("button", { type: "button", role: "tab", class: `fsc-soon-pill${c === state.category ? " is-on" : ""}`, "aria-selected": String(c === state.category),
           style: { "--accent": `var(--${c.accent})` }, onclick: pick(c), title: `${c.name} — scorecard coming soon` },
           Icon("lock", { size: 11, strokeWidth: 2.4 }), c.name))) : null,
     ].filter(Boolean));
@@ -168,30 +229,50 @@ export function renderFundScorecardPage(view) {
   function draw() {
     const settings = state.settingsInfo.settings;
     const index = isIndex(state.category);
-    const card = index ? scoreIndexCategory({ funds: data.funds, asOf: data.asOf })
-      : scoreCategory({ funds: data.funds, benchmark: data.benchmark, asOf: data.asOf, settings });
-    const check = index ? null : backtestCategory({ funds: data.funds, benchmark: data.benchmark, asOf: data.asOf, settings });
-    const byCode = new Map(data.funds.map((f) => [f.code, f]));
+    const own = !index && (OWN_INDEX_CATEGORIES.has(state.category.slug) || Boolean(state.category.ownBenchmark));
+    // Sectoral / Thematic: sector tabs; a chosen sector is ranked on its own funds only.
+    let funds = data.funds;
+    const sectorEls = [];
+    if (state.category.slug === "sectoral-thematic") {
+      const groups = groupBySector(data.funds);
+      if (state.sector && !groups.some((g) => g.key === state.sector)) state.sector = null;
+      const pickSector = (key) => { state.sector = key; state.open.clear(); draw(); };
+      sectorEls.push(sectorTabs(groups, data.funds.length, state.sector, pickSector));
+      const group = groups.find((g) => g.key === state.sector);
+      if (group) { funds = group.funds; sectorEls.push(sectorComparison(group.funds, group.label)); }
+      else sectorEls.push(sectorOverview(groups, pickSector));
+    }
+    const card = index ? scoreIndexCategory({ funds, asOf: data.asOf })
+      : scoreCategory({ funds, benchmark: data.benchmark, asOf: data.asOf, settings });
+    const check = index ? null : backtestCategory({ funds, benchmark: data.benchmark, asOf: data.asOf, settings });
+    const byCode = new Map(funds.map((f) => [f.code, f]));
     const peers = data.peerStats;
     const gradeOf = (code) => {
       const fund = byCode.get(code);
       const stats = peers?.funds?.[String(code)] ?? null;
       return gradeFund({ scheme: fund.scheme, name: fund.name, stats, group: stats ? peers.groups?.[stats.group] ?? null : null, statsAsOf: peers?.asOf ?? null }).grade;
     };
-    drawHead(data.asOf);
-    results.replaceChildren(...summary(card), ...(card.categoryReason ? [notice(card.categoryReason)] : [podium(card, gradeOf, byCode), ranked(card, gradeOf, byCode)]), notRated(card));
+    // For own-benchmark categories show the benchmark once in the header, not on every row.
+    const benchNames = own ? [...new Set(funds.map((f) => f.benchmarkName).filter(Boolean))] : [];
+    const commonBench = benchNames.length === 1 ? benchNames[0] : null;
+    drawHead(data.asOf, commonBench);
+    results.replaceChildren(...sectorEls, ...summary(card), ...(card.categoryReason ? [notice(card.categoryReason)] : [podium(card, gradeOf, byCode), ranked(card, gradeOf, byCode, own)]), notRated(card));
     side.replaceChildren(settingsPanel(card), modelCheck(check, card), method(state.category, data));
   }
 
-  function drawHead(asOf) {
+  function drawHead(asOf, commonBenchmarkName = null) {
     const c = state.category;
-    const own = OWN_INDEX_CATEGORIES.has(c.slug);
+    const own = OWN_INDEX_CATEGORIES.has(c.slug) || Boolean(c.ownBenchmark);
+    const idxFamily = INDEX_GROUPS.find((g) => g.family === c.family);
+    const eyebrow = isIndex(c) ? `Index Funds · ${idxFamily?.title ?? ""}` : isHybrid(c) ? "Hybrid · SEBI category" : "Equity · SEBI category";
     head.replaceChildren(
       h("div", {},
-        h("div", { class: "ds-eyebrow" }, isIndex(c) ? `Index Funds · ${INDEX_GROUPS.find((g) => g.family === c.family)?.title ?? ""}` : "Equity · SEBI category"),
+        h("div", { class: "ds-eyebrow" }, eyebrow),
         h("h2", {}, isIndex(c) ? `${c.name} Index Funds — Scorecard` : `${c.name} Funds — Scorecard`),
         h("p", {}, isIndex(c) ? ["Every fund here tracks ", h("strong", {}, c.name), " — rated on how closely it follows the index: tracking difference, tracking error, consistency and fund size."]
-          : own ? "Each fund is measured against its own sector or thematic index." : ["Benchmark for alpha, beta, capture and excess return: ", h("strong", {}, c.benchmark.name), "."])),
+          : own && commonBenchmarkName ? ["Each fund is measured against its own benchmark. Most common: ", h("strong", {}, commonBenchmarkName), "."]
+          : own ? "Each fund is measured against its own benchmark."
+          : ["Benchmark for alpha, beta, capture and excess return: ", h("strong", {}, c.benchmark.name), "."])),
       h("div", { class: "fsc-head-end" }, isLive(c) ? planToggle : null,
         asOf ? h("span", { class: "frx-data-date" }, Icon("calendar", { size: 14, strokeWidth: 2.2 }), "Data as on ", h("strong", {}, formatDate(asOf))) : null));
   }
@@ -222,8 +303,9 @@ export function renderFundScorecardPage(view) {
     const index = isIndex(state.category), { settings } = state.settingsInfo;
     const scored = new Map();   // each past quarter is scored once, however many funds are compared
     const score = (asOf) => {
-      if (!scored.has(asOf)) scored.set(asOf, index ? scoreIndexCategory({ funds: data.funds, asOf })
-        : scoreCategory({ funds: data.funds, benchmark: data.benchmark, asOf, settings, ignoreAum: true }));
+      const peerFunds = [...byCode.values()];   // the funds on screen (one sector, when a sector is chosen)
+      if (!scored.has(asOf)) scored.set(asOf, index ? scoreIndexCategory({ funds: peerFunds, asOf })
+        : scoreCategory({ funds: peerFunds, benchmark: data.benchmark, asOf, settings, ignoreAum: true }));
       return scored.get(asOf);
     };
     const peers = card.rated.slice(0, 3).filter((x) => x.code !== r.code).map((x) => ({ code: x.code, name: x.name, series: byCode.get(x.code).series }));
@@ -260,7 +342,7 @@ export function renderFundScorecardPage(view) {
   }
 
   // ---------- ranked list ----------
-  function ranked(card, gradeOf, byCode) {
+  function ranked(card, gradeOf, byCode, ownBench = false) {
     const pillars = card.pillars.filter((p) => card.weights[p.key] > 0);
     const body = h("tbody");
     for (const r of card.rated) {
@@ -270,7 +352,7 @@ export function renderFundScorecardPage(view) {
       const open = state.open.has(r.code);
       const row = h("tr", { class: `fsc-row${open ? " is-open" : ""}`, tabindex: "0", "aria-expanded": String(open) },
         h("td", { class: "fsc-rank" }, String(r.rank)),
-        h("th", { scope: "row", class: "fsc-name" }, r.name, byCode.get(r.code)?.benchmarkName ? h("small", {}, `vs ${byCode.get(r.code).benchmarkName}`) : null),
+        h("th", { scope: "row", class: "fsc-name" }, r.name, !ownBench && byCode.get(r.code)?.benchmarkName ? h("small", {}, `vs ${byCode.get(r.code).benchmarkName}`) : null),
         h("td", {}, h("div", { class: "fsc-score" }, h("b", {}, r.score.toFixed(1)), h("span", { class: `fsc-bar is-q${r.quartile}` }, h("i", { style: { width: `${r.score}%` } })))),
         h("td", {}, quartilePill(r.quartile)),
         h("td", {}, pillarProfile(r, pillars, card.weights)),

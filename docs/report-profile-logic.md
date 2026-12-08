@@ -25,11 +25,11 @@ Ideal fund range by portfolio value:
 
 | Portfolio value | Ideal funds |
 |---|---|
-| < ₹5L | 2–4 |
-| ₹5L–₹25L | 3–6 |
-| ₹25L–₹1Cr | 4–8 |
-| ₹1Cr–₹5Cr | 5–10 |
-| > ₹5Cr | 6–13 |
+| < ₹5L | 3–6 |
+| ₹5L–₹25L | 5–9 |
+| ₹25L–₹1Cr | 7–12 |
+| ₹1Cr–₹5Cr | 9–15 |
+| > ₹5Cr | 12–20 | (v2.6, owner 05-Dec-2026: larger at every level, never above 20)
 
 Decide status (first match wins):
 
@@ -140,4 +140,4 @@ Step 3: band
   **89.79% → Aggressive**
 - **Horizon:** (₹4,66,056 × 7 + ₹22,900 small cap × 10 + ₹79,172 × 4 + ₹2,854 × 4.5) / ₹5,70,982 =
   **6.69 yrs → Long Term**
-- **Diversification:** 13 funds; ₹5L–₹25L allows 3–6 → **Over Diversified** (largest fund 21.9%)
+- **Diversification:** 13 funds; ₹5L–₹25L allows 5–9 → **Over Diversified** (largest fund 21.9%)

@@ -17,7 +17,7 @@
     //   ?sample=1                                  One-Pager with the Sample Portfolio Review data
     //   ?sample=1&report=detailed&step=4&demo=1    Detailed flow with the sample data + fund analytics
     import * as pdfjs from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.0.379/pdf.min.mjs";
-    import { analyzeCasPdf, holdingKey } from "../calculation-engine/index.js";
+    import { analyzeCasPdf, holdingKey, mergePortfolios } from "../calculation-engine/index.js";
     import { mountSiteShell } from "../app/shell.js";
     import { mountPortfolioAnalyzer } from "../app/portfolio-analyzer/workflow.js";
 
@@ -43,7 +43,10 @@
     } else {
       const file = params.get("file") ?? "cams.pdf";
       // &password=… for a protected local fixture (test aid only; never stored)
-      portfolio = await analyzeCasPdf({ data: await (await fetch(`pdf-fixtures/${file}`)).arrayBuffer(), password: params.get("password") ?? undefined, fileName: file, pdfjs });
+      // &file2=… adds a second statement of the same client: both are combined into one portfolio (mergePortfolios).
+      const read = async (name, password) => analyzeCasPdf({ data: await (await fetch(`pdf-fixtures/${name}`)).arrayBuffer(), password: password ?? undefined, fileName: name, pdfjs });
+      portfolio = await read(file, params.get("password"));
+      if (params.get("file2")) portfolio = mergePortfolios([portfolio, await read(params.get("file2"), params.get("password2"))]).portfolio;
       // &live=1 → exactly as after an upload: revalue at the latest NAV, fund data from NAV history.
       if (params.get("live")) portfolio = await app.withLatestNav(portfolio);
       if (params.get("report") === "snapshot") await app.openSnapshot(portfolio);
@@ -56,7 +59,10 @@
         const active = portfolio.holdings.filter((h) => h.status === "active");
         const cycle = ["invest", "hold", "invest", "sell"];
         store.state.salutation = "Ms.";
-        active.forEach((h, i) => { store.state.verdicts[holdingKey(h)] = cycle[i % cycle.length]; });
+        // &auto=1 keeps the logic's own calls (only funds it leaves for review get one); otherwise a cycle of calls.
+        // Set the way the advisor sets them (store.choose), so the Suggestion Box and the report follow.
+        const set = (key, verdict) => (store.choose ? store.choose(key, verdict) : (store.state.verdicts[key] = verdict));
+        active.forEach((h, i) => { if (!params.get("auto") || !store.state.verdicts[holdingKey(h)]) set(holdingKey(h), cycle[i % cycle.length]); });
         const pickable = active
           .filter((h, i) => cycle[i % cycle.length] !== "sell")
           .filter((h, i, list) => list.findIndex((o) => o.isin === h.isin) === i)

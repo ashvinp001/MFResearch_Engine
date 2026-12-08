@@ -38,7 +38,7 @@ export function access() {
 }
 
 /** Routes a role may not open. */
-export const hiddenRoutes = (role) => (role === "admin" ? [] : [ROUTES.FUND_SCORECARD]);
+export const hiddenRoutes = (role) => (role === "admin" ? [] : [ROUTES.FUND_SCORECARD, ROUTES.MODEL_PORTFOLIO]);
 
 export async function signOut() {
   try { sessionStorage.removeItem(TAB_KEY); } catch { /* storage unavailable */ }

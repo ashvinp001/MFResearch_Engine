@@ -11,7 +11,7 @@
 // Temporary visibility switch for everything after the asset-class boxes (category boxes, fund tables).
 // false: the asset classes all show "Coming soon" and the inner pages are closed (their addresses lead back to
 // Fund Research); the code and data stay in place. true: Equity opens as built.
-export const SHOW_CATEGORY_PAGES = false;
+export const SHOW_CATEGORY_PAGES = true;
 
 export const RESEARCH_YEARS = 12;   // history requested for the tables: 10Y trailing and calendar years from 2015
 

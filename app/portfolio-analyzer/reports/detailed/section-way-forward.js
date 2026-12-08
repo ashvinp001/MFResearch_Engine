@@ -74,8 +74,12 @@ export function wayForward(stage, model) {
     const share = both ? shares.map(([mode, row]) => `${PLAN[mode].short} ${allocText(row.pct)}`).join(" · ") : allocText(shares[0][1].pct);
     const source = held.get(item.isin) ?? { ...item, name: item.name };
     const verdict = held.get(item.isin)?.verdict === "hold" ? "hold" : "invest";
+    // v2.5: a fund held on Hold that the advisor still puts in the plan — the Hold wording ("fresh investment to the funds
+    // marked Invest") would contradict the plan, so it says plainly that the advisor includes it.
+    const text = fundCommentary({ ...source, name: item.name, shortName: item.name }, verdict)
+      .replace(/,? with fresh investment directed to the funds marked Invest\./, "; it is included in this plan as chosen by your advisor.");
     w.block(h("div", { class: "dr-why" }, h("i"),
-      h("p", {}, h("strong", {}, `${item.name} (${share}): `), fundCommentary({ ...source, name: item.name }, verdict))));
+      h("p", {}, h("strong", {}, `${item.name} (${share}): `), text)));
   }
   w.block(h("p", { class: "dr-source" }, sourceNote(model, { amountsNote: true })));
 }

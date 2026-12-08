@@ -3,7 +3,8 @@
 Usage (by the website server, server/routes/api.js):  python data-pipeline/peer_stats_api.py 122639 100119 …
 Output (stdout, JSON): { "asOf", "generatedAt", "method", "funds": { "<code>": {...} },
                          "groups": { "<plan|assetClass|category>": {...} }, "missing": [codes without stats],
-                         "indexPicks": { "<plan>": { code, name, index, tracking } } }
+                         "indexPicks": { "<plan>": { code, name, index, tracking } },
+                         "categoryPicks": { "<plan|assetClass|category>": { code, name, plan, category, r3y, r5y } } }
 Reads stats/peer-stats.json (written by peer_stats.py after each daily update) and returns only the
 requested funds and their peer groups (the file is reused locally for 5 minutes, verified_cache). The Supabase key is read from .env here and never leaves the server.
 """
@@ -49,6 +50,24 @@ def index_picks(funds: dict, schemes: dict) -> dict:
     return picks
 
 
+def category_picks(funds: dict, schemes: dict, groups: set) -> dict:
+    """v2.6: per peer group asked for, the best fund of that category — suggested when every fund of a kind the client
+    holds (debt, arbitrage, gold, silver) is weak. Best = top quarter on 3 years where known, then a fund with a 5-year
+    record, then the highest 3Y + 5Y return; only funds listed in the AMFI lists, with a 3-year return."""
+    best: dict = {}
+    for code, fund in funds.items():
+        group = fund.get("group")
+        scheme = schemes.get(code)
+        if group not in groups or not scheme or fund.get("r3y") is None:
+            continue
+        has5 = fund.get("r5y") is not None
+        score = (0 if fund.get("quartile3y") == 1 else 1, 0 if has5 else 1, -(fund["r3y"] + (fund["r5y"] if has5 else 0)))
+        if group not in best or score < best[group][0]:
+            best[group] = (score, {"code": int(code), "name": scheme["schemeName"], "plan": scheme.get("plan"), "category": scheme.get("category"),
+                                   "r3y": fund["r3y"], "r5y": fund.get("r5y")})
+    return {group: pick for group, (_, pick) in best.items()}
+
+
 def main(argv: list[str]) -> int:
     codes = sorted({a for a in argv if a.isdigit()})
     if not codes or len(codes) > MAX_CODES or len(codes) != len(set(argv)):
@@ -62,8 +81,10 @@ def main(argv: list[str]) -> int:
     funds = {c: stats["funds"][c] for c in codes if c in stats["funds"]}
     groups = {f["group"]: stats["groups"][f["group"]] for f in funds.values()}
     out = {k: stats[k] for k in ("schemaVersion", "asOf", "generatedAt", "method")}
+    schemes = read_schemes()
     out.update({"funds": funds, "groups": groups, "missing": [int(c) for c in codes if c not in funds],
-                "indexPicks": index_picks(stats["funds"], read_schemes())})
+                "indexPicks": index_picks(stats["funds"], schemes),
+                "categoryPicks": category_picks(stats["funds"], schemes, set(groups))})
     sys.stdout.write(json.dumps(out, separators=(",", ":")))
     return 0
 

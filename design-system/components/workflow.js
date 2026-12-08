@@ -3,7 +3,7 @@
  *
  *  Stepper({ steps: [label], current, reachable, onSelect(index) })
  *      Numbered progress bar; completed steps show a tick, reachable steps are clickable.
- *  VerdictToggle({ value, onChange(verdict), label })
+ *  VerdictToggle({ value, onChange(verdict), label, choices? })   choices: { verdict: label } (default Invest / Hold / Sell)
  *      Invest / Hold / Sell segmented buttons in status colours.
  *  ActionBar() → { element, update({ backLabel, onBack, nextLabel, onNext, nextEnabled, message, tone }) }
  *      Sticky bottom bar with Back / Next and a status message.
@@ -31,10 +31,12 @@ export function Stepper({ steps, current, reachable, onSelect }) {
 }
 
 const VERDICT_LABEL = { invest: "Invest", hold: "Hold", sell: "Sell" };
+/** v2.6: the recommendation screen's four calls — Partial sell sits between Hold and Sell. */
+export const VERDICT_CHOICES = Object.freeze({ invest: "Invest", hold: "Hold", partial: "Partial sell", sell: "Sell" });
 
-export function VerdictToggle({ value, onChange, label }) {
-  const group = h("div", { class: "wf-verdict", role: "group", "aria-label": label });
-  const buttons = Object.entries(VERDICT_LABEL).map(([verdict, text]) => {
+export function VerdictToggle({ value, onChange, label, choices = VERDICT_LABEL }) {
+  const group = h("div", { class: `wf-verdict${Object.keys(choices).length > 3 ? " is-four" : ""}`, role: "group", "aria-label": label });
+  const buttons = Object.entries(choices).map(([verdict, text]) => {
     const button = h("button", {
       type: "button",
       class: "wf-verdict-btn",

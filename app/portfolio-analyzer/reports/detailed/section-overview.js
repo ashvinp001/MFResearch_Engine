@@ -53,7 +53,7 @@ export function sectionOverview(stage, model, clientName, settings, asOn) {
         h("td", { class: "num" }, rupees(row.invested)),
         h("td", { class: "num" }, rupees(row.current)),
         h("td", { class: `num profit ${tone(row.profit)}` }, signedWhole(row.profit)),
-        h("td", { class: "center" }, badge(row.verdict))));
+        h("td", { class: "center" }, badge(row.verdict, row))));
     }
   }
   const total = model.holdings.total;

@@ -11,6 +11,14 @@ export const FORMAT_LABEL = {
   CDSL: "CDSL statement",
 };
 
+const FORMAT_SHORT = { CAMS_KFINTECH: "CAMS / KFintech", NSDL: "NSDL", CDSL: "CDSL" };
+/** "CAMS / KFintech statement", or for several statements of one client "2 statements combined: CAMS / KFintech + NSDL". */
+export function sourceLabel(source) {
+  const list = source?.statements ?? [];
+  if (list.length > 1) return `${list.length} statements combined: ${list.map((s) => FORMAT_SHORT[s.format] ?? "CAS").join(" + ")}`;
+  return FORMAT_LABEL[source?.format] ?? "CAS statement";
+}
+
 export const FLAG_LABEL = {
   ISIN_INVALID: "ISIN looks incorrect",
   MISSING_REQUIRED: "Fund name or ISIN missing",

@@ -22,6 +22,7 @@
  */
 
 import { toPaise } from "../cas/parse-values.js";
+import { planNeutralKey } from "./fund-names.js";
 import { classifyFund, FUND_CATEGORY as C } from "./fund-category.js";
 
 const LAKH = 100000n * 100n; // ₹1 lakh in paise
@@ -29,8 +30,8 @@ const CRORE = 100n * LAKH;
 
 // ---------------------------------------------------------------------------
 // 1. DIVERSIFICATION
-// Ideal fund range by portfolio value:
-//   < ₹5L → 2–4 | ₹5L–₹25L → 3–6 | ₹25L–₹1Cr → 4–8 | ₹1Cr–₹5Cr → 5–10 | > ₹5Cr → 6–13
+// Ideal fund range by portfolio value (v2.6, owner):
+//   < ₹5L → 3–6 | ₹5L–₹25L → 5–9 | ₹25L–₹1Cr → 7–12 | ₹1Cr–₹5Cr → 9–15 | > ₹5Cr → 12–20
 // Band edges: each band includes its lower edge; ₹5Cr exactly is in "₹1Cr–₹5Cr" (the last band is "> ₹5Cr").
 // Status (first match wins):
 //   1 fund, OR any fund ≥ 50% of value → Concentrated
@@ -41,11 +42,12 @@ const CRORE = 100n * LAKH;
 export const DIVERSIFICATION_STATUS = Object.freeze(["Concentrated", "Under Diversified", "Well Diversified", "Over Diversified"]);
 
 function idealFundRange(valuePaise) {
-  if (valuePaise < 5n * LAKH) return { min: 2, max: 4, band: "< ₹5L" };
-  if (valuePaise < 25n * LAKH) return { min: 3, max: 6, band: "₹5L–₹25L" };
-  if (valuePaise < 1n * CRORE) return { min: 4, max: 8, band: "₹25L–₹1Cr" };
-  if (valuePaise <= 5n * CRORE) return { min: 5, max: 10, band: "₹1Cr–₹5Cr" };
-  return { min: 6, max: 13, band: "> ₹5Cr" };
+  // v2.6 (owner, 05-Dec-2026): larger at every level, never above 20 funds.
+  if (valuePaise < 5n * LAKH) return { min: 3, max: 6, band: "< ₹5L" };
+  if (valuePaise < 25n * LAKH) return { min: 5, max: 9, band: "₹5L–₹25L" };
+  if (valuePaise < 1n * CRORE) return { min: 7, max: 12, band: "₹25L–₹1Cr" };
+  if (valuePaise <= 5n * CRORE) return { min: 9, max: 15, band: "₹1Cr–₹5Cr" };
+  return { min: 12, max: 20, band: "> ₹5Cr" };
 }
 
 /**
@@ -152,12 +154,12 @@ function weightedBand(items, table, bands, scale) {
 }
 
 export function buildReportProfile(portfolio, fundData = null) {
-  const funds = new Map(); // one entry per fund (ISIN), values summed across folios
+  const funds = new Map(); // one entry per fund — its folios and both its plans summed (v2.5: as the recommendation counts)
   for (const holding of portfolio.holdings) {
     if (holding.status !== "active") continue;
     const paise = toPaise(holding.raw.marketValue);
     if (paise === null) continue;
-    const key = holding.isin ?? holding.schemeName;
+    const key = planNeutralKey(holding.schemeName) || holding.isin;
     const fund = funds.get(key) ?? {
       name: holding.schemeName ?? holding.isin,
       isin: holding.isin,

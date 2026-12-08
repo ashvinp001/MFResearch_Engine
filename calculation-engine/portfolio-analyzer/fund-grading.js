@@ -72,6 +72,37 @@ export function elssLock(holding, asOf, config = RECOMMENDATION) {
 
 export const isElss = (scheme, name) => /elss|tax\s*saver/i.test(`${scheme?.category ?? ""} ${name ?? ""}`);
 
+/**
+ * v2.5 — the FUND call: the fund on its own record, the same for every client and every report (owner). It never reads
+ * the client's portfolio (share, other funds, limits); the portfolio action is decided after it, in portfolio-fit.js.
+ *   STRONG → Invest, except an ELSS fund (no new money into a 3-year lock-in, v2.4) and a fund sharply behind its
+ *            category over 1Y (hold until it recovers) → Hold
+ *   MIXED / HOLD → Hold ·  WEAK → Sell ·  REVIEW → Review (the advisor decides)
+ * → { call: "invest"|"hold"|"sell"|"review", ruleId, reason }
+ */
+export function fundCallOf(graded, { scheme = null, name = "" } = {}, config = RECOMMENDATION) {
+  const { grade, ruleId, reason } = graded;
+  if (grade === "REVIEW") return { call: "review", ruleId, reason };
+  if (grade === "WEAK") return { call: "sell", ruleId, reason };
+  if (grade !== "STRONG") return { call: "hold", ruleId, reason };
+  if (isElss(scheme, name)) {
+    return { call: "hold", ruleId: "elss-no-new-money", reason: `Strong, but an ELSS (tax-saver) fund: no new money is recommended here, as it would be locked for 3 years — hold. ${reason}` };
+  }
+  // v2.6 (owner, 05-Dec-2026): new money goes only to equity and hybrid funds (and gold / silver or index ETFs doing
+  // well) — never to debt, arbitrage or overseas funds; those are held at their current level.
+  if (["debt", "arbitrage"].includes(graded.engine)) {
+    return { call: "hold", ruleId: "no-new-money-debt", reason: `Strong, but new money is directed to equity and hybrid funds; this ${graded.engine === "arbitrage" ? "arbitrage" : "debt"} fund is held at its current level. ${reason}` };
+  }
+  if (["passive", "thematic"].includes(graded.engine) && isOverseasIndex(`${scheme?.schemeName ?? ""} ${name} ${graded.benchmarkName ?? ""}`)) {
+    return { call: "hold", ruleId: "no-new-money-overseas", reason: `Strong, but new money is directed to equity and hybrid funds; this overseas fund is held at its current level. ${reason}` };
+  }
+  const e1 = graded.excess?.e1;
+  if (isNum(e1) && e1 < config.investMin1yExcessPp) {
+    return { call: "hold", ruleId: "strong-1y-lag", reason: `Strong over 3–5 years, but 1Y ${pp(e1)} vs category median — hold until it recovers. ${reason}` };
+  }
+  return { call: "invest", ruleId, reason };
+}
+
 /** Stage 1 for one fund: engine, pillars, grade (§3–§4). Pure; every input explicit. */
 export function gradeFund({ scheme, name, stats, group, credit = null, statsAsOf = null }, config = RECOMMENDATION) {
   const engine = engineOf(scheme, name);
@@ -80,7 +111,23 @@ export function gradeFund({ scheme, name, stats, group, credit = null, statsAsOf
   if (engine === "unlisted") return out("REVIEW", "not-in-list", "Not in the AMFI Growth fund list (e.g. an IDCW plan) — no NAV comparison possible.");
   if (engine === "legacy") return out("REVIEW", "legacy-category", `AMFI category "${scheme.category}" is a legacy group with no clean peer set.`);
   if (engine === "other") return out("REVIEW", "no-engine", `No rule set for AMFI category "${scheme.category}".`);
+  // v2.6 (owner, 05-Dec-2026): a gold / silver fund doing well can take new money (within the 10% gold limit): at or above
+  // its category median over 3 years and not more than 1 point behind over the last year. Otherwise it is held for its
+  // role, as before — never sold on performance.
+  if (engine === "commodity" && stats && isNum(stats.r3y) && isNum(group?.median?.r3y) && isNum(stats.r1y) && isNum(group?.median?.r1y)
+    && (!statsAsOf || !stats.navDate || daysBetween(stats.navDate, statsAsOf) <= config.staleDays)) {
+    const e3 = stats.r3y - group.median.r3y, e1 = stats.r1y - group.median.r1y;
+    const e5 = isNum(stats.r5y) && isNum(group.median.r5y) ? stats.r5y - group.median.r5y : null;
+    if (e3 >= 0 && e1 >= -config.equityGapPp) {
+      return out("STRONG", "commodity-strong", `Gold / silver fund at or above its category over 3 years (3Y ${pp(e3)}, 1Y ${pp(e1)} vs category median) — suitable for new money within the gold / silver limit.`, { excess: { e1, e3, e5 } });
+    }
+    return out("HOLD", "hold-commodity", HOLD_ENGINES.commodity, { excess: { e1, e3, e5 } });
+  }
   if (HOLD_ENGINES[engine]) return out("HOLD", `hold-${engine}`, HOLD_ENGINES[engine]);
+  // v2.5: old prices are caught for index funds / ETFs too (a closed or merged ETF is never judged on stale data).
+  if (engine === "passive" && stats && statsAsOf && stats.navDate && daysBetween(stats.navDate, statsAsOf) > config.staleDays) {
+    return out("REVIEW", "stale", `Latest NAV is from ${stats.navDate}, more than ${config.staleDays} days old.`);
+  }
   if (engine === "passive") return gradePassive(scheme, stats, config, out);
   if (!stats) return out("REVIEW", "no-stats", "No peer statistics for this fund (NAV not current or not stored).");
   if (statsAsOf && stats.navDate && daysBetween(stats.navDate, statsAsOf) > config.staleDays) {
@@ -117,7 +164,8 @@ export function gradeFund({ scheme, name, stats, group, credit = null, statsAsOf
     return { ...g, ruleId: g.ruleId.replace("thematic", "no-peers"), reason: `${noPeers}, so judged against its own index. ${g.reason.replace(/^Sectoral \/ thematic fund without benchmark data — not judged against mixed-sector peers\. /, "")}` };
   }
 
-  const gap = engine === "debt" ? config.debtGapPp : config.equityGapPp;
+  // v2.5: arbitrage returns sit basis points apart, like debt — judged with the debt gap (as in the young-fund rule).
+  const gap = engine === "debt" || engine === "arbitrage" ? config.debtGapPp : config.equityGapPp;
   const pillars = {};
   const B = bench.pillar;
 

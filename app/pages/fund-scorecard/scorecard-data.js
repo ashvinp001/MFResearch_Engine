@@ -12,6 +12,8 @@ import { RESEARCH_YEARS } from "../fund-research/research-config.js";
 import { isIndexFund } from "../../../calculation-engine/index.js";
 
 const cache = new Map();
+// Categories where each fund is rated vs its own peer-stats benchmark rather than a single category benchmark.
+// Sectoral/thematic: each fund has its own sector index. Hybrid blends: each fund has its own composite benchmark.
 export const OWN_INDEX_CATEGORIES = new Set(["sectoral-thematic"]);
 
 export function scorecardData(category, plan) {
@@ -56,15 +58,18 @@ async function load(category, plan) {
   const schemes = market.schemes.filter((s) => s.plan === plan && s.active !== false && category.amfi.includes(s.category));
   if (!schemes.length) return { error: `No ${plan} plan funds are listed in ${category.name}.` };
   const codes = schemes.map((s) => s.schemeCode);
-  const [navs, peerStats, metadata] = await Promise.all([
+  const own = OWN_INDEX_CATEGORIES.has(category.slug) || Boolean(category.ownBenchmark);
+  // Load category benchmark concurrently with NAVs/peer stats; own-fund benchmarks come after peer stats resolves.
+  const [navs, peerStats, metadata, categoryIndices] = await Promise.all([
     loadNavHistories(codes, { years: RESEARCH_YEARS }), loadPeerStats(codes), loadFundMetadata(codes),
+    loadBenchmarkHistories([category.benchmark.code], { years: RESEARCH_YEARS }),
   ]);
   if (navs.error) return { error: `NAV history is not available right now (${navs.error}).` };
   if (!metadata) return { error: "Fund details (AUM) are not available right now — funds cannot be checked against the AUM condition." };
 
-  const own = OWN_INDEX_CATEGORIES.has(category.slug);
   const ownCodes = own ? [...new Set(codes.map((c) => peerStats?.funds?.[String(c)]?.benchmark?.code).filter(Boolean))] : [];
-  const indices = await loadBenchmarkHistories([category.benchmark.code, ...ownCodes], { years: RESEARCH_YEARS });
+  const ownIndices = ownCodes.length ? await loadBenchmarkHistories(ownCodes, { years: RESEARCH_YEARS }) : {};
+  const indices = { ...(categoryIndices ?? {}), ...(ownIndices ?? {}) };
   const benchmark = indices?.[category.benchmark.code]?.series ?? null;
   if (!benchmark) return { error: `The ${category.benchmark.name} index history is not available right now.` };
 

@@ -8,13 +8,17 @@ import { Logo } from "../../../../design-system/components/basics.js";
 import { DASH, formatInr } from "../../../shared/format.js";
 
 export const VERDICT_TEXT = { invest: "INVEST", hold: "HOLD", sell: "SELL" };
+/** A partial sale (v2.5): the fund stays, only the part above its limit is sold — shown in yellow, apart from a full Sell. */
+export const isPartial = (row) => row?.verdict === "sell" && Boolean(row.call?.trim);
 
 // ---------- formatting helpers ----------
 export const pctWhole = (v) => (v === null || v === undefined ? DASH : `${Math.round(v)}%`);
 export const pct1 = (v) => (v === null || v === undefined ? DASH : `${v.toFixed(1)}%`);
 export const num2 = (v) => (v === null || v === undefined ? DASH : v.toFixed(2));
 export const allocText = (v) => `${Number.isInteger(v) ? v : v.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}%`;
-export const badge = (verdict) => (verdict ? h("span", { class: `dr-badge is-${verdict}` }, VERDICT_TEXT[verdict]) : h("span", { class: "dr-muted" }, DASH));
+export const badge = (verdict, row = null) => (!verdict ? h("span", { class: "dr-muted" }, DASH)
+  : isPartial(row) ? h("span", { class: "dr-badge is-partial" }, "PARTIAL SELL")
+    : h("span", { class: `dr-badge is-${verdict}` }, VERDICT_TEXT[verdict]));
 export const rich = (parts) => parts.map((part) => (typeof part === "string" ? part : part.b ? h("strong", {}, part.b) : part.up ? h("strong", { class: "up" }, part.up) : h("strong", { class: "down" }, part.down)));
 
 // ---------- page scaffolding ----------

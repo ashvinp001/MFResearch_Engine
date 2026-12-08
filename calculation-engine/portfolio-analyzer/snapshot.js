@@ -17,6 +17,7 @@
  */
 
 import { toPaise } from "../cas/parse-values.js";
+import { planNeutralKey } from "./fund-names.js";
 
 const DEFAULT_TOP_N = Infinity;
 
@@ -66,7 +67,7 @@ export function buildSnapshot(portfolio, fundData = null, { topN = DEFAULT_TOP_N
   return {
     // Values are at the latest NAV when the portfolio was revalued (revalue.js), else as printed.
     asOf: portfolio.valuation?.asOf ?? portfolio.source.statementAsOf ?? portfolio.source.statementPeriod.to,
-    fundCount: active.length,
+    fundCount: new Set(active.map((item) => planNeutralKey(item.holding.schemeName) || item.holding.isin)).size,   // v2.5: a fund once, all folios and plans
     amcCount: new Set(active.map((item) => item.holding.amc).filter(Boolean)).size,
     totals: {
       value: totalCurrent / 100,

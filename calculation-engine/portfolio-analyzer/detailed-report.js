@@ -36,7 +36,7 @@ const PERIODS = ["r1y", "r3y", "r5y"];
 
 const byName = (p, q) => p.name.localeCompare(q.name, "en", { sensitivity: "base" });
 
-export function buildDetailedReport({ portfolio, fundData = null, verdicts = {}, allocation = null, allocations = null, suggestions = [], calls = {}, fundHoldings = null }) {
+export function buildDetailedReport({ portfolio, fundData = null, verdicts = {}, allocation = null, allocations = null, suggestions = [], calls = {}, fundHoldings = null, logic = null }) {
   const snapshot = buildSnapshot(portfolio, fundData);
   const fundInfo = (isin) => fundData?.funds?.[isin] ?? null;
 
@@ -62,8 +62,11 @@ export function buildDetailedReport({ portfolio, fundData = null, verdicts = {},
       // The logic's basis for its call (grade, stage) — used by the commentary only when the advisor kept that call.
       call: (() => {
         const s = calls[holdingKey(holding)];
-        return s && s.verdict && s.verdict === verdicts[holdingKey(holding)] ? { grade: s.grade, ruleId: s.ruleId ?? null, stage: s.stage ?? "fund", trim: s.trim ?? null, move: s.move ?? null, moveSplit: s.moveSplit ?? null, fundWeightPct: s.fundWeightPct ?? null } : null;
+        return s && s.verdict && s.verdict === verdicts[holdingKey(holding)] ? { grade: s.grade, ruleId: s.ruleId ?? null, stage: s.stage ?? "fund", trim: s.trim ?? null, move: s.move ?? null, moveSplit: s.moveSplit ?? null, fundWeightPct: s.fundWeightPct ?? null,
+          fund: s.fund ?? null, action: s.action ?? null, reason: s.reason ?? null, advisorText: s.advisorText ?? null, clientText: s.clientText ?? null } : null;
       })(),
+      // v2.5: the short name for client wording ("HDFC Small Cap (Regular)").
+      shortName: calls[holdingKey(holding)]?.shortName ?? schemeName(holding.schemeName ?? holding.isin),
       // AMFI class / category / name first; a fund of funds or solution fund the name cannot place goes by its
       // look-through holdings (65% rule). Anything still unplaced is shown under "OTHER", never under another heading.
       assetClass: info?.assetClass ?? groupFromMix(info?.assetMix) ?? null,
@@ -135,6 +138,11 @@ export function buildDetailedReport({ portfolio, fundData = null, verdicts = {},
     const count = new Set(members.map((row) => row.isin ?? row.name)).size;
     verdictSummary[verdict] = { count, value: paise / 100, share: totalPaise ? paise / totalPaise : 0 };
   }
+  // v2.5: of the Sell funds, those sold only in part — and the money all the sales release.
+  const sells = rows.filter((row) => row.verdict === "sell");
+  const partial = sells.filter((row) => row.call?.trim);
+  verdictSummary.sell.partial = new Set(partial.map((row) => row.isin ?? row.name)).size;
+  verdictSummary.sell.released = sells.reduce((sum, row) => sum + (row.call?.trim ? row.call.trim.amount : row.current), 0);
 
   const portfolioReturns = snapshot.trailingReturns
     ? snapshot.trailingReturns.map((r) => ({
@@ -167,7 +175,9 @@ export function buildDetailedReport({ portfolio, fundData = null, verdicts = {},
       const plans = (allocations ?? (allocation ? [allocation] : [])).map((a) => recommendedModel(a, rows, fundData)).filter(Boolean);
       return { recommended: plans[0] ?? null, recommendedPlans: plans };
     })(),
-    suggestions,   // Suggestion Box (autoRecommend flags): [{ id, text }]
+    suggestions,   // Suggestion Box (autoRecommend flags): [{ id, group, title, text, items? }]
+    // v2.5: the logic version and the fund-data date the calls were made on (printed in the Conclusion).
+    logic: logic?.version ? { version: logic.version, asOf: logic.asOf ?? null } : null,
     // Folios left with a fraction of a unit (0 < units < 1, owner's rule): listed after Recommended Exits as folios to
     // close — including leftovers too small to count as a holding (cas/normalize.js isNotHeld), which no report shows.
     leftovers: portfolio.holdings

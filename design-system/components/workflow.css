@@ -60,6 +60,7 @@ button.wf-step-inner:hover { background: var(--surface-tint-navy); }
 }
 .wf-verdict-btn:hover { border-color: var(--verdict); color: var(--verdict); }
 .wf-verdict-btn:active { transform: scale(0.97); }
+.wf-verdict.is-four .wf-verdict-btn { min-width: 0; padding: 8px 11px; font-size: 14px; white-space: nowrap; }
 .wf-verdict-btn[aria-pressed="true"] { background: var(--verdict); border-color: var(--verdict); color: var(--text-on-primary); box-shadow: 0 6px 14px color-mix(in srgb, var(--verdict) 30%, transparent); }
 
 /* Choice dialog (report type) */

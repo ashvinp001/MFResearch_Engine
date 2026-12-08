@@ -22,7 +22,7 @@ Past quarters come from `quarterlyQuartiles`: the category is scored again as of
    - AUM published and at least `minAumCr` (default ₹500 Cr). AUM is scheme-level, so the same figure applies to Regular and Direct.
    - no one-day NAV move above 25% in the last 6 years; such a move is treated as a data break
 
-   The category itself is ranked only when at least `minPeers` funds qualify (default 5).
+   The category itself is ranked only when at least `minPeers` funds qualify (default 4, so small SEBI categories such as Contra are still ranked).
 
 2. **Measures.** Each measure is computed by the calculation engine at the fund's latest NAV.
 

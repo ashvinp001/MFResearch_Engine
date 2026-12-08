@@ -2,10 +2,11 @@
  * Upload page (Project_Specification_TEMP.md §4.1) — the advisor's landing view of the Portfolio Analyzer.
  * Hero with the upload card, a short note on the two reports, "how it works", and supported statements. Holds no parsing logic — it hands the file to onAnalyze.
  *
- * Input:  { onAnalyze({ file, password }) → Promise,
+ * Input:  { onAnalyze({ files: [{ file, password }] }) → Promise,
  *           onFileSelected(file) → Promise<"open" | "password" | "unreadable"> }
- * Flow: choose file → (password asked at once if protected) → Analyse.
- * Output: { element, showPasswordField(), setStatus(text, tone), setBusy(bool) }
+ * Flow: choose one or more statements of the same client (e.g. a CAMS + KFintech CAS and an NSDL / CDSL CAS) → a password
+ * is asked at once for each protected file → Analyse. Several statements are combined into one portfolio (owner, v2.5).
+ * Output: { element, showPasswordField(index), setStatus(text, tone), setBusy(bool) }
  */
 
 import { h } from "../../../design-system/components/dom.js";
@@ -44,72 +45,90 @@ const REPORTS = [
 ];
 
 export function createUploadScreen({ onAnalyze, onFileSelected }) {
-  let file = null;
+  /** One entry per statement: { file, needsPassword, checking, unreadable, input, passwordField, note, label, row } */
+  let entries = [];
 
-  const fileInput = h("input", { type: "file", accept: "application/pdf,.pdf", class: "app-visually-hidden", id: "cas-file" });
-  const fileName = h("span", { class: "app-file-name" });
-  const fileChip = h("div", { class: "app-file-chip", hidden: true }, Icon("file", { size: 18 }), fileName);
-  const passwordInput = h("input", { type: "password", class: "ds-input", id: "cas-password", autocomplete: "off", placeholder: "Password set by the client, or the client's PAN" });
-  const passwordField = h("div", { class: "app-password", hidden: true },
-    h("label", { class: "ds-label", for: "cas-password" }, Icon("lock", { size: 14 }), " This statement is password-protected"),
-    passwordInput);
+  const fileInput = h("input", { type: "file", accept: "application/pdf,.pdf", multiple: true, class: "app-visually-hidden", id: "cas-file" });
+  const fileList = h("div", { class: "app-file-list" });
   const status = h("div", { class: "app-status", role: "status", "aria-live": "polite" });
   const buttonLabel = h("span", {}, "Analyse portfolio");
   const analyzeButton = h("button", { class: "ds-btn ds-btn-primary app-analyze", type: "submit", disabled: true }, buttonLabel, Icon("arrowRight", { size: 18 }));
-  const clearButton = h("button", { class: "ds-btn app-clear", type: "button", hidden: true }, "Remove");
+  const dropTitle = h("span", { class: "app-dropzone-title" }, "Drag & drop the client's CAS here");
 
   const dropzone = h("label", { class: "app-dropzone", for: "cas-file" },
     h("span", { class: "app-dropzone-icon" }, Icon("upload", { size: 26 })),
-    h("span", { class: "app-dropzone-title" }, "Drag & drop the client's CAS here"),
-    h("span", { class: "app-dropzone-sub" }, "or ", h("span", { class: "app-link" }, "browse your files"), " · PDF only"),
+    dropTitle,
+    h("span", { class: "app-dropzone-sub" }, "or ", h("span", { class: "app-link" }, "browse your files"), " · PDF only · one or more statements"),
     // The input lives inside the drop zone: focusing it must never scroll the page.
     fileInput
   );
 
-  let needsPassword = false;
-
+  const ready = (e) => !e.checking && !e.unreadable && (!e.needsPassword || e.input.value.trim() !== "");
   function updateAnalyzeButton() {
-    analyzeButton.disabled = !file || (needsPassword && passwordInput.value.trim() === "");
+    analyzeButton.disabled = !entries.length || !entries.every(ready);
+    buttonLabel.textContent = entries.length > 1 ? `Analyse ${entries.length} statements together` : "Analyse portfolio";
+    dropzone.classList.toggle("app-has-file", entries.length > 0);
+    dropTitle.textContent = entries.length ? "Add another statement of the same client" : "Drag & drop the client's CAS here";
   }
 
-  async function setFile(next) {
-    if (next && !/\.pdf$/i.test(next.name) && next.type !== "application/pdf") {
-      setStatus("That doesn't look like a PDF. Please choose the client's CAS PDF file.", "negative");
-      return;
-    }
-    file = next;
-    needsPassword = false;
-    fileName.textContent = file ? file.name : "";
-    fileChip.hidden = !file;
-    clearButton.hidden = !file;
-    dropzone.classList.toggle("app-has-file", Boolean(file));
-    passwordField.hidden = true;
-    passwordInput.value = "";
-    setStatus("");
-    updateAnalyzeButton();
-
-    // Check right away whether the statement is password-protected, so the
-    // password is entered BEFORE Analyse.
-    if (!file || !onFileSelected) return;
-    const chosen = file;
-    analyzeButton.disabled = true;
-    setStatus("Checking the file…", "info");
-    const access = await onFileSelected(chosen);
-    if (file !== chosen) return; // a different file was chosen meanwhile
-    setStatus("");
-    if (access === "password") {
-      needsPassword = true;
-      showPasswordField();
-      setStatus("This statement is password-protected. Enter the password, then press Analyse.", "info");
-    } else if (access === "unreadable") {
-      setStatus("This file could not be opened as a PDF. Please choose the original CAS PDF.", "negative");
-    }
+  function renderList() {
+    fileList.replaceChildren(...entries.map((e, i) => {
+      e.label.textContent = entries.length > 1 ? `Statement ${i + 1}` : "Statement";
+      return e.row;
+    }));
+    fileList.hidden = entries.length === 0;
     updateAnalyzeButton();
   }
 
-  function showPasswordField() {
-    passwordField.hidden = false;
-    passwordInput.focus();
+  /** Adds the chosen PDFs (a file already in the list is not added twice) and checks each for a password at once. */
+  async function addFiles(list) {
+    const files = [...(list ?? [])];
+    fileInput.value = "";
+    if (!files.length) return;
+    const isPdf = (f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf";
+    setStatus(files.every(isPdf) ? "" : "Only PDF files can be added. Please choose the client's CAS PDF.", "negative");
+    for (const file of files.filter(isPdf)) {
+      if (entries.some((e) => e.file.name === file.name && e.file.size === file.size)) continue;
+      const input = h("input", { type: "password", class: "ds-input", autocomplete: "off", placeholder: "Password set by the client, or the client's PAN" });
+      const passwordField = h("div", { class: "app-password", hidden: true },
+        h("label", { class: "ds-label" }, Icon("lock", { size: 14 }), " This statement is password-protected"), input);
+      const note = h("span", { class: "app-file-note" });
+      const label = h("span", { class: "app-file-label" });
+      const remove = h("button", { class: "ds-btn app-clear", type: "button" }, "Remove");
+      const entry = { file, needsPassword: false, checking: true, unreadable: false, input, passwordField, note, label };
+      entry.row = h("div", { class: "app-file-entry" },
+        h("div", { class: "app-file-row" },
+          h("div", { class: "app-file-chip" }, Icon("file", { size: 18 }), h("span", { class: "app-file-text" }, label, h("span", { class: "app-file-name" }, file.name), note)),
+          remove),
+        passwordField);
+      input.addEventListener("input", updateAnalyzeButton);
+      remove.addEventListener("click", () => { entries = entries.filter((x) => x !== entry); setStatus(""); renderList(); });
+      entries.push(entry);
+      renderList();
+      note.textContent = "Checking…";
+      const access = onFileSelected ? await onFileSelected(file) : "open";
+      entry.checking = false;
+      note.textContent = "";
+      if (access === "password") {
+        entry.needsPassword = true;
+        passwordField.hidden = false;
+        input.focus();
+        setStatus("A statement is password-protected. Enter its password, then press Analyse.", "info");
+      } else if (access === "unreadable") {
+        entry.unreadable = true;
+        note.textContent = "Could not be opened — remove it and choose the original CAS PDF.";
+        setStatus("A file could not be opened as a PDF. Please choose the original CAS PDF.", "negative");
+      }
+      updateAnalyzeButton();
+    }
+  }
+
+  function showPasswordField(index = 0) {
+    const entry = entries[index] ?? entries[0];
+    if (!entry) return;
+    entry.needsPassword = true;
+    entry.passwordField.hidden = false;
+    entry.input.focus();
   }
 
   function setStatus(text, tone = "info") {
@@ -118,38 +137,37 @@ export function createUploadScreen({ onAnalyze, onFileSelected }) {
   }
 
   function setBusy(busy) {
-    if (busy) analyzeButton.disabled = true;
-    else updateAnalyzeButton();
-    clearButton.disabled = busy;
+    for (const e of entries) e.row.querySelector(".app-clear").disabled = busy;
     analyzeButton.classList.toggle("is-busy", busy);
-    buttonLabel.textContent = busy ? "Reading the statement…" : "Analyse portfolio";
+    if (busy) {
+      analyzeButton.disabled = true;
+      buttonLabel.textContent = entries.length > 1 ? "Reading the statements…" : "Reading the statement…";
+    } else updateAnalyzeButton();
   }
 
-  fileInput.addEventListener("change", () => setFile(fileInput.files[0] ?? null));
-  passwordInput.addEventListener("input", updateAnalyzeButton);
+  fileInput.addEventListener("change", () => addFiles(fileInput.files));
   for (const type of ["dragenter", "dragover"]) {
     dropzone.addEventListener(type, (event) => { event.preventDefault(); dropzone.classList.add("app-dragging"); });
   }
   for (const type of ["dragleave", "drop"]) {
     dropzone.addEventListener(type, (event) => { event.preventDefault(); dropzone.classList.remove("app-dragging"); });
   }
-  dropzone.addEventListener("drop", (event) => setFile(event.dataTransfer.files[0] ?? null));
-  clearButton.addEventListener("click", () => { fileInput.value = ""; setFile(null); });
+  dropzone.addEventListener("drop", (event) => addFiles(event.dataTransfer.files));
+  renderList();
 
   const form = h("form", { class: "app-upload-card site-reveal", style: { "--i": 2 } },
     h("div", { class: "app-upload-card-head" },
       h("h2", {}, "Upload client's CAS"),
-      h("p", {}, "CAMS, KFintech, NSDL or CDSL — the format is detected automatically.")),
+      h("p", {}, "CAMS, KFintech, NSDL or CDSL — the format is detected automatically. A client with more than one statement: add them all, and they are combined into one portfolio.")),
     dropzone,
-    h("div", { class: "app-file-row" }, fileChip, clearButton),
-    passwordField,
+    fileList,
     analyzeButton,
     status,
     h("p", { class: "app-privacy" }, Icon("lock", { size: 14 }), " The statement is read inside this browser and is never uploaded to any server. No AI, no paid services.")
   );
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (file && !analyzeButton.disabled) onAnalyze({ file, password: passwordInput.value });
+    if (entries.length && !analyzeButton.disabled) onAnalyze({ files: entries.map((e) => ({ file: e.file, password: e.input.value })) });
   });
 
   const hero = h("section", { class: "site-band" },
@@ -201,9 +219,8 @@ export function createUploadScreen({ onAnalyze, onFileSelected }) {
 
   return {
     element,
-    showPasswordField() {
-      needsPassword = true;
-      showPasswordField();
+    showPasswordField(index) {
+      showPasswordField(index);
       updateAnalyzeButton();
     },
     setStatus,

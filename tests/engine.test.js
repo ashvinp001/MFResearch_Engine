@@ -29,6 +29,8 @@ import { isNotHeld } from "../calculation-engine/cas/normalize.js";
 import { fundCommentary } from "../app/portfolio-analyzer/reports/detailed-copy.js";
 import { samplePortfolio, SAMPLE_FUND_DATA } from "./sample-snapshot.js";
 import { capBasket } from "../calculation-engine/portfolio-analyzer/portfolio-fit.js";
+import { directTwins, shortFundName } from "../calculation-engine/portfolio-analyzer/fund-names.js";
+import { mergePortfolios } from "../calculation-engine/cas/merge-portfolios.js";
 import { gradeYoungSmall } from "../calculation-engine/portfolio-analyzer/fund-grading.js";
 import { RECOMMENDATION } from "../calculation-engine/config.js";
 
@@ -472,17 +474,18 @@ test("Fund category: read from the scheme name only when it is plain", () => {
 });
 
 test("Diversification: ideal range by value and status rules (spec form)", () => {
+  // v2.6 (owner, 05-Dec-2026): larger at every level, never above 20 funds.
   const d = (numFunds, portfolioValue, fundValues) => diversificationStatus({ numFunds, portfolioValue, fundValues });
   eq(d(1, 100000).status, "Concentrated");
   eq(d(2, 100000, [50000, 50000]).status, "Concentrated", "a fund at exactly 50%");
-  eq(d(3, 499999.99, [200000, 150000, 149999.99]).range, { min: 2, max: 4, band: "< ₹5L" });
-  eq(d(3, 500000, [200000, 150000, 150000]), { status: "Well Diversified", range: { min: 3, max: 6, band: "₹5L–₹25L" } });
-  eq(d(3, 2500000, [1000000, 800000, 700000]), { status: "Under Diversified", range: { min: 4, max: 8, band: "₹25L–₹1Cr" } });
-  eq(d(5, 10000000).range.band, "₹1Cr–₹5Cr", "₹1Cr exactly");
+  eq(d(3, 499999.99, [200000, 150000, 149999.99]).range, { min: 3, max: 6, band: "< ₹5L" });
+  eq(d(3, 500000, [200000, 150000, 150000]), { status: "Under Diversified", range: { min: 5, max: 9, band: "₹5L–₹25L" } });
+  eq(d(3, 2500000, [1000000, 800000, 700000]), { status: "Under Diversified", range: { min: 7, max: 12, band: "₹25L–₹1Cr" } });
+  eq(d(5, 10000000).range, { min: 9, max: 15, band: "₹1Cr–₹5Cr" }, "₹1Cr exactly");
   eq(d(5, 50000000).range.band, "₹1Cr–₹5Cr", "₹5Cr exactly");
-  eq(d(5, 50000000.01).range, { min: 6, max: 13, band: "> ₹5Cr" });
-  eq(d(7, 500000, Array(7).fill(500000 / 7)).status, "Over Diversified");
-  eq(d(6, 500000, Array(6).fill(500000 / 6)).status, "Well Diversified", "6 funds is within 3–6");
+  eq(d(5, 50000000.01).range, { min: 12, max: 20, band: "> ₹5Cr" });
+  eq(d(10, 500000, Array(10).fill(50000)).status, "Over Diversified");
+  eq(d(9, 500000, Array(9).fill(500000 / 9)).status, "Well Diversified", "9 funds is within 5–9");
 });
 
 test("Risk profile: value-weighted equity %, exact band edges", () => {
@@ -510,7 +513,7 @@ test("Horizon: value-weighted years, exact band edges", () => {
 test("Report profile: sample portfolio (by scheme name and by fund data agree)", () => {
   for (const fundData of [null, SAMPLE_FUND_DATA]) {
     const p = buildReportProfile(samplePortfolio(), fundData);
-    eq([p.diversification.status, p.diversification.numFunds, p.diversification.range.min, p.diversification.range.max], ["Over Diversified", 13, 3, 6]);
+    eq([p.diversification.status, p.diversification.numFunds, p.diversification.range.min, p.diversification.range.max], ["Over Diversified", 13, 5, 9]);
     eq([p.risk.label, p.risk.equityPct], ["Aggressive", 89.79]); // (4,88,956 + 0.3 × 79,172) / 5,70,982
     eq([p.horizon.label, p.horizon.years], ["Long Term", 6.69]); // 38,20,923 / 5,70,982
   }
@@ -962,7 +965,7 @@ const recGrade = (category, over = {}, { scheme, credit = null, median } = {}) =
   gradeFund({ scheme: recScheme(1, category, scheme), name: "", stats: recStats(over), group: recGroup(median), statsAsOf: REC_AS_OF, credit });
 
 /** funds: [{ isin, value, scheme, stats?, group?, units?, txns? }] → autoRecommend result. */
-function recPortfolio(funds, { fundHoldings = null, profile = null } = {}) {
+function recPortfolio(funds, { fundHoldings = null, profile = null, twins = null, overrides = null, partialSell = null, extraStats = null, categoryPicks = null } = {}) {
   const portfolio = createPortfolio("CAMS_KFINTECH", "t.pdf");
   const schemes = {}, peerFunds = {}, groups = {};
   funds.forEach((f, i) => {
@@ -979,10 +982,20 @@ function recPortfolio(funds, { fundHoldings = null, profile = null } = {}) {
       groups[key] = f.group ?? recGroup();
     }
   });
-  const result = autoRecommend({ portfolio, schemes, peerStats: { asOf: REC_AS_OF, funds: peerFunds, groups }, fundHoldings, ...(profile ? { profile } : {}) });
+  // extraStats: [{ scheme, stats }] — statistics for funds not held (a Regular plan's Direct twin).
+  for (const { scheme, stats } of extraStats ?? []) {
+    const key = `${scheme.plan}|${scheme.assetClass}|${scheme.category}`;
+    peerFunds[String(scheme.schemeCode)] = { ...stats, group: key };
+    groups[key] ??= recGroup();
+  }
+  // overrides: { [fund index]: verdict } — the advisor's changed calls.
+  const byIndex = (map) => (map ? Object.fromEntries(Object.entries(map).map(([i, v]) => [holdingKey(portfolio.holdings[Number(i)]), v])) : {});
+  const result = autoRecommend({ portfolio, schemes, peerStats: { asOf: REC_AS_OF, funds: peerFunds, groups, ...(categoryPicks ? { categoryPicks } : {}) }, fundHoldings, ...(profile ? { profile } : {}), twins: twins ?? {}, overrides: byIndex(overrides), partialSell: byIndex(partialSell) });
   const by = (i) => result.suggestions[holdingKey(portfolio.holdings[i])];
   return { result, by };
 }
+/** Stock-level holdings with this Large / Mid / Small split (% of the fund's equity) — the mix is measured on these. */
+const capMix = (id, large, mid, small) => ({ holdings: [["large", large], ["mid", mid], ["small", small]].filter(([, w]) => w > 0).map(([marketCap, weight]) => ({ isin: `${id}-${marketCap}`, assetType: "equity", marketCap, weight })) });
 const recCount = (result, status) => Object.values(result.suggestions).filter((s) => s.status === status).length;
 
 test("Auto T1: strong on every pillar, only fund in its category → INVEST", () => {
@@ -992,12 +1005,13 @@ test("Auto T1: strong on every pillar, only fund in its category → INVEST", ()
 });
 
 test("Auto T2: two STRONG funds in one category → best INVEST, the other HOLD (never SELL)", () => {
-  const { by, result } = recPortfolio([
+  const { by } = recPortfolio([
     { isin: "A", value: "10,000.00", scheme: recScheme(1, "Large Cap Fund"), stats: recStats({ r3y: 16, r5y: 15 }) },
     { isin: "B", value: "10,000.00", scheme: recScheme(2, "Large Cap Fund"), stats: recStats({ r3y: 18, r5y: 17 }) },
     { isin: "C", value: "80,000.00", scheme: recScheme(3, "Liquid Fund", DEBT), stats: recStats(DEBT_MEDIAN), group: recGroup(DEBT_MEDIAN) }]);
   eq([by(0).status, by(0).ruleId, by(1).status], ["hold", "strong-not-best", "invest"]);
-  eq(recCount(result, "sell"), 0);
+  // v2.6: the liquid fund's house is 80% of the portfolio, above 50% + the 3% buffer — only the extra is sold.
+  eq([by(2).status, by(2).action, by(2).trim.toPct], ["sell", "partial-exit", 50]);
 });
 
 test("Auto T2b: best STRONG fund held back (1Y lag) → the next STRONG fund in the category gets INVEST", () => {
@@ -1034,7 +1048,8 @@ test("Auto T6: 12 STRONG funds in 12 categories → 12 INVEST, 0 SELL", () => {
     "Value Fund", "Contra Fund", "Dividend Yield Fund", "Aggressive Hybrid Fund", "Multi Asset Allocation"];
   const { result } = recPortfolio(cats.map((c, i) => ({ isin: `F${i}`, value: "10,000.00",
     scheme: recScheme(i + 1, c, /Hybrid|Multi Asset/.test(c) ? { assetClass: "Hybrid" } : {}), stats: recStats() })));
-  eq([recCount(result, "invest"), recCount(result, "sell")], [12, 0]);
+  // v2.6: the two hybrid funds are 16.7% together, above the 10% hybrid limit — strong, so held (not 10 points over).
+  eq([recCount(result, "invest"), recCount(result, "sell"), recCount(result, "hold")], [10, 0, 2]);
 });
 
 test("Auto T7: index fund / ETF → HOLD whatever the numbers", () => {
@@ -1076,6 +1091,27 @@ test("Auto T12: weak ELSS — locked units HOLD, free units SELL, unknown lock R
   eq(run([]).status, "review");
 });
 
+test("Auto v2.4: a STRONG ELSS is never INVEST — it is HOLD, and a sale's money is never sent to it", () => {
+  const strongElss = recScheme(1, "ELSS (Tax Saver)");
+  const run = recPortfolio([
+    { isin: "A", value: "10,000.00", scheme: strongElss, stats: recStats() },
+    { isin: "B", value: "10,000.00", scheme: recScheme(2, "Flexi Cap Fund"), stats: recStats(WEAK) },
+    { isin: "C", value: "10,000.00", scheme: recScheme(3, "Large Cap Fund"), stats: recStats() }]);
+  const elss = run.by(0), sold = run.by(1);
+  eq([elss.status, elss.ruleId], ["hold", "elss-no-new-money"]);
+  if (!elss.reason.includes("locked for 3 years")) throw new Error(elss.reason);
+  if (/Fund 1\b/.test(sold.move ?? "")) throw new Error(`sale money routed to the ELSS: ${sold.move}`);
+  // A weaker duplicate ELSS (units all free) still exits behind the strong one, as before — and its money goes elsewhere.
+  const tx = (date, units) => ({ date, description: "Purchase", amount: 1000, units, price: 10, unitBalance: null, raw: {} });
+  const dup = recPortfolio([
+    { isin: "A", value: "10,000.00", scheme: strongElss, stats: recStats() },
+    { isin: "D", value: "10,000.00", units: "100.000", scheme: recScheme(4, "ELSS (Tax Saver)"), stats: recStats(WEAK), txns: [tx("2019-01-05", 100)] },
+    { isin: "C", value: "10,000.00", scheme: recScheme(3, "Large Cap Fund"), stats: recStats() }]);
+  eq(dup.by(0).status, "hold");
+  eq(dup.by(1).status, "sell");
+  if (/Fund 1\b/.test(dup.by(1).move ?? "")) throw new Error(`duplicate ELSS money routed to the strong ELSS: ${dup.by(1).move}`);
+});
+
 test("Auto T13: sectoral / thematic — judged on its own index only; without benchmark data → HOLD", () => {
   eq(recGrade("Sectoral/Thematic", WEAK).ruleId, "thematic-no-benchmark");   // mixed-sector peers are never used
   eq(recGrade("Thematic Fund", {}).grade, "HOLD");
@@ -1091,13 +1127,13 @@ test("Auto T14: one-day fall > 1% in a short / medium debt fund → REVIEW; gilt
   eq(recGrade("Gilt Fund", { ...DEBT_MEDIAN, worstDay3y: -1.6 }, { scheme: DEBT, median: DEBT_MEDIAN }).ruleId === "credit-event", false);
 });
 
-test("Auto T15: STRONG fund above 20% of the portfolio, or 1Y > 5 pp behind → HOLD; 1Y 3 pp behind → still INVEST", () => {
+test("Auto T15: no one-fund limit (v2.6) — a STRONG fund at 30% is still INVEST; 1Y > 5 pp behind → HOLD; 1Y 3 pp behind → still INVEST", () => {
   const { by } = recPortfolio([
     { isin: "A", value: "30,000.00", scheme: recScheme(1, "Flexi Cap Fund"), stats: recStats() },
     { isin: "B", value: "10,000.00", scheme: recScheme(2, "Mid Cap Fund"), stats: recStats({ r1y: 4.5 }) },
     { isin: "D", value: "10,000.00", scheme: recScheme(4, "Small Cap Fund"), stats: recStats({ r1y: 7 }) },
     { isin: "C", value: "50,000.00", scheme: recScheme(3, "Liquid Fund", DEBT), stats: recStats(DEBT_MEDIAN), group: recGroup(DEBT_MEDIAN) }]);
-  eq([by(0).status, by(0).ruleId, by(0).trim.toPct], ["sell", "fit-trim", 25]);   // four funds: an equal share is the limit
+  eq([by(0).status, by(0).trim], ["invest", null]);
   eq([by(1).status, by(1).ruleId], ["hold", "strong-1y-lag"]);
   eq(by(2).status, "invest");
 });
@@ -1286,22 +1322,14 @@ test("Auto: debt credit quality from holdings ratings; credit-risk funds exempt"
   eq(recGrade("Corporate Bond Fund", { ...DEBT_MEDIAN, r3y: 7.4, r5y: 6.9 }, { scheme: DEBT, median: DEBT_MEDIAN, credit: 95 }).grade, "STRONG");
 });
 
-test("Auto: arbitrage judged on return and rank only; Regular plan note; fund-house flag", () => {
+test("Auto: arbitrage judged on return and rank only; Regular plan note; no fund-house sale with fewer than 3 funds", () => {
   eq(recGrade("Arbitrage Fund", { consistency: 10 }, { scheme: { assetClass: "Hybrid" } }).grade, "STRONG");
   const { by, result } = recPortfolio([
     { isin: "A", value: "50,000.00", scheme: recScheme(1, "Flexi Cap Fund", { plan: "Regular", amc: "Same AMC" }), stats: recStats() },
     { isin: "B", value: "50,000.00", scheme: recScheme(2, "Mid Cap Fund", { amc: "Same AMC" }), stats: recStats() }]);
   eq(by(0).notes.some((n) => /regular plan|direct plan/i.test(n)), false);   // both plans are recommended: no switch note
-  eq(result.flags.some((f) => f.id === "amc"), true);
-  // v2.1: the Mid Cap fund is cut to the Balanced basket's 25% Mid Cap limit; the Flexi Cap fund is already at its
-  // two-fund equal share, so the money goes to the Recommended Portfolio rather than pushing it to 75%.
-  eq([by(1).status, by(1).trim.toPct, by(1).move], ["sell", 25, "the Prosperr Recommended Portfolio"]);
-  eq(result.flags.filter((f) => f.id === "fund").length, 1);   // the Flexi Cap fund at 50%; the Mid Cap fund has its own cut line
-  eq(result.flags.some((f) => f.id === "category"), true);
-  const etf = recPortfolio([{ isin: "E", value: "60,000.00", scheme: recScheme(5, "Other ETFs", { plan: "ETF", assetClass: "Other" }), stats: recStats() },
-    { isin: "F", value: "40,000.00", scheme: recScheme(6, "Mid Cap Fund"), stats: recStats() }]).result;
-  eq(etf.flags.filter((f) => f.id === "fund").some((f) => f.text.startsWith("Fund 5")), false);   // the ETF is not flagged
-  eq(etf.flags.some((f) => f.id === "category" && /Mid Cap funds were 40\.0%/.test(f.text)), true);   // v2.1: the Mid Cap fund is cut to its category limit
+  // v2.6: one house is 100% of two funds — no sale (with fewer than 3 funds there is no fund-house limit); no one-fund limit.
+  eq([by(0).status, by(1).status, result.flags.some((f) => f.id === "amc"), result.flags.some((f) => f.id === "fund")], ["invest", "invest", false, false]);
 });
 
 // ---------- Stage 2b: portfolio fit (v1.4) ----------
@@ -1310,22 +1338,21 @@ const mixed = (code, category, value, over = {}, extra = {}) => ({ isin: `M${cod
 const indexHold = (code, value) => ({ isin: `I${code}`, value, scheme: recScheme(code, "Index Funds", { assetClass: "Other" }), stats: recStats() });   // no benchmark → HOLD
 const exitsOf = (result) => Object.values(result.suggestions).filter((s) => s.ruleId === "fit-exit" || s.ruleId === "fit-small");
 
-test("Fit P1: more funds than the portfolio's ideal range → the small, then the weakest Hold funds exit; no more than needed", () => {
-  // ₹1L portfolio → ideal 2–4 funds; small = below 100 / 4 × 0.25 = 6.25%
+test("Fit P1: more funds than the portfolio's ideal range → the weakest Hold funds go; a larger one in two halves (v2.6)", () => {
+  // ₹1L → ideal 3–6 funds (v2.6); 8 funds: 2 must go — Contra and Multi Cap, the weakest Hold funds. Half of either would
+  // leave a stub under the small-holding size (4.2%), so each is sold in full.
   const { by, result } = recPortfolio([
-    strong(1, "Large Cap Fund", "20000.00"), strong(2, "Mid Cap Fund", "20000.00"), strong(3, "Small Cap Fund", "20000.00"),
-    mixed(4, "Flexi Cap Fund", "20000.00"),
-    mixed(5, "Value Fund", "5000.00"),
-    mixed(6, "Focused Fund", "15000.00", { r3y: 14.5, r5y: 13.5 })]);
-  eq([by(0).status, by(1).status], ["invest", "invest"]);
-  eq([by(2).status, by(2).ruleId, by(2).trim.toPct], ["sell", "fit-trim", 15]);   // v2.1: Small Cap funds at most 15% (Balanced)
-  // v2.2: below 6.25% a holding is cleaned up whatever its record; the fund count then exits the weakest Hold.
-  eq([by(4).status, by(4).ruleId, by(4).stage], ["sell", "fit-small", "portfolio"]);
-  eq(by(4).reason.includes("at 5.0% of the portfolio this holding is at or below 5%"), true);   // equal to 5% counts
-  eq(by(5).reason.includes("holds 6 funds where 2–4 suit its size"), true);
-  eq(by(5).reason.includes("among the weakest of the funds held"), true);   // measured: 3Y / 5Y behind the others
-  eq([by(5).status, by(3).status, by(3).ruleId], ["sell", "hold", "mixed"]);   // 2 exits bring 6 → 4; the stronger Hold stays
-  eq([result.fit.funds, result.fit.fundsAfter, result.fit.exits, result.fit.open], [6, 4, 1, []]);   // the small holding is a clean-up, not a fund-count exit
+    strong(1, "Large Cap Fund", "20000.00"), strong(2, "Mid Cap Fund", "20000.00"), strong(3, "Small Cap Fund", "15000.00"),
+    mixed(4, "Flexi Cap Fund", "15000.00"), mixed(5, "Value Fund", "5000.00"), mixed(6, "Focused Fund", "10000.00", { r3y: 14.5, r5y: 13.5 }),
+    mixed(7, "Contra Fund", "8000.00", { r3y: 14.0, r5y: 13.0 }), mixed(8, "Multi Cap Fund", "7000.00", { r3y: 14.2, r5y: 13.2 })]);
+  eq([by(0).status, by(1).status, by(2).status], ["invest", "invest", "invest"]);
+  eq([by(6).action, by(6).ruleId, by(7).action, by(7).ruleId], ["full-exit", "fit-exit", "full-exit", "fit-exit"]);
+  eq(/holds 8 funds where 3–6 suit its size/.test(by(6).reason), true);
+  // ₹1 crore → ideal 9–15; 17 funds: a weak-ish Hold fund of 10% goes in two halves — half now, the rest next review.
+  const big = recPortfolio([...[...Array(16)].map((_, i) => strong(20 + i, `Category ${i}`, "560000.00")), mixed(40, "Contra Fund", "1040000.00", { r3y: 14.0, r5y: 13.0 })]);
+  const phased = Object.values(big.result.suggestions).filter((x) => x.trim?.limit === "count-phase");
+  eq(phased.length >= 1 && /half of this fund is sold now and the rest at the next review/.test(phased[0].reason), true);
+  eq([by(3).status, by(4).status, by(5).status], ["hold", "hold", "hold"]);
   eq(result.flags.some((f) => f.id === "count"), true);
 });
 
@@ -1338,12 +1365,12 @@ test("Fit P2: protections — category leader, last gold fund, ELSS in lock-in a
     { ...mixed(7, "ELSS (Tax Saver)", "3000.00"), units: "100.000", txns: [tx("2025-03-10", 100)] },
     mixed(8, "Large Cap Fund", "4000.00")]);
   eq([by(5).status, by(6).status], ["hold", "hold"]);   // last gold / silver fund; ELSS units locked
-  eq([by(7).status, by(7).ruleId], ["sell", "fit-small"]);   // v2.2: 4.2%, below 6.25% — cleaned up into the same category
-  // Fund 1 (17.9%) takes only what fits under the 20% one-fund limit; the rest fills the gap through the other Invest funds.
-  eq([by(7).moveSplit[0].to, by(7).moveSplit[0].pct.toFixed(1), by(7).reason.includes("consolidate the money into Fund 1 (Direct) (about")], ["Fund 1 (Direct)", "2.1", true]);
+  // v2.6: 4.1% is above the 3% clean-up size (8 funds), so it exits for the fund count, as the duplicate of Fund 1.
+  eq([by(7).status, by(7).ruleId, by(7).move], ["sell", "fit-exit", "Fund 1 (Direct)"]);
+  eq(by(7).reason.includes("Fund 1 (Direct) already covers the same category"), true);
   eq(by(0).status, "invest");                           // the category leader is kept
   // Not enough candidates: the job stops honestly — still above the range, no other fund forced out
-  eq([result.fit.exits, result.fit.fundsAfter, result.fit.open.includes("count")], [0, 7, true]);   // the small duplicate is a clean-up, not a fund-count exit
+  eq([result.fit.exits, result.fit.fundsAfter, result.fit.open.includes("count")], [1, 7, true]);
 });
 
 test("Fit P2b: two gold funds over the fund count → one exits, named as duplicate exposure; never called 'weakest' unmeasured", () => {
@@ -1361,7 +1388,8 @@ test("Fit P3: more index funds / ETFs than the portfolio needs → the extra (we
   const { by, result } = recPortfolio([indexHold(1, "10000.00"), indexHold(2, "8000.00"), indexHold(3, "12000.00"), strong(4, "Flexi Cap Fund", "70000.00")]);
   eq([by(1).status, by(1).ruleId], ["sell", "fit-exit"]);
   eq(by(1).reason.includes("it holds 3 index funds / ETFs where 2 are enough"), true);
-  eq([by(0).status, by(2).status, by(2).ruleId, by(2).trim.toPct], ["hold", "sell", "fit-trim", 10]);   // the two kept share the 20%
+  eq([by(0).status, by(2).status, by(2).trim], ["hold", "hold", null]);   // v2.5: the two kept are 22%, inside the 3% sell buffer — nothing is cut
+  eq(result.flags.some((f) => f.id === "passive-limit" && /just above the 20% limit/.test(f.text) && /nothing is sold/.test(f.text)), true);
   eq([result.fit.passive, result.fit.passiveMax, result.flags.some((f) => f.id === "passive")], [3, 2, true]);
 });
 
@@ -1370,38 +1398,60 @@ test("Fit P4: index funds and fund count together — extras exit first, then th
     strong(1, "Large Cap Fund", "20000.00"), strong(2, "Mid Cap Fund", "20000.00"), strong(3, "Small Cap Fund", "20000.00"),
     indexHold(4, "12000.00"), indexHold(5, "11000.00"), indexHold(6, "14000.00"), mixed(7, "Value Fund", "3000.00")]);
   const exits = exitsOf(result);
-  eq([exits.length, result.fit.fundsAfter, result.fit.open], [3, 4, []]);
-  eq(exits.filter((s) => s.engine === "passive").length, 2);
-  eq(exits.some((s) => s.ruleId === "fit-small" && s.reason.includes("this holding is at or below 5%")), true);
+  // v2.6: ₹1L → ideal 3–6 funds; 2 index funds are enough (ideal ≤ 6): 1 extra index fund and the 3% holding go.
+  eq([exits.length, result.fit.fundsAfter, result.fit.open], [2, 5, []]);
+  eq(exits.filter((s) => s.engine === "passive").length, 1);
+  eq(exits.some((s) => s.ruleId === "fit-small" && s.reason.includes("this holding is at or below 3%")), true);   // v2.6: 7 funds → 3%
 });
 
-test("Fit P5: theme above its limit is cut to the limit, weakest first, and takes no new money", () => {
+test("Fit P5: theme above its limit (10%) is cut, weakest first; a strong one is held unless 10 points over", () => {
   const thematic = (code, value, b) => ({ isin: `T${code}`, value, scheme: recScheme(code, "Sectoral/Thematic"), stats: recStats({ benchmark: b }) });
   const two = recPortfolio([strong(1, "Large Cap Fund", "50000.00"), strong(2, "Mid Cap Fund", "28000.00"),
     thematic(3, "12000.00", bm(12, 17.3, 15.5)),    // in line with its index → HOLD
     thematic(4, "10000.00", bm(9, 15, 14))]);       // ahead of its index → STRONG
-  eq([two.by(2).status, two.by(2).ruleId, two.by(2).trim], ["sell", "fit-exit", null]);   // 12% cut to 5% leaves less than a small holding: exit in full
-  eq(two.by(2).reason.includes("sectoral / thematic funds are 22.0% of the portfolio (limit 15%)"), true);
-  eq(two.by(3).status, "invest");   // 10% after the exit: within the limit, so it takes new money
+  eq([two.by(2).status, two.by(2).ruleId, two.by(2).trim], ["sell", "fit-exit", null]);   // 22% vs 10%: the Hold fund fits inside the excess — exits
+  eq(two.by(2).reason.includes("sectoral / thematic funds are 22.0% of the portfolio (limit 10%)"), true);
+  eq([two.by(3).status, two.by(3).ruleId], ["hold", "fit-theme-limit"]);   // 10% after the exit: at the limit, no new money
   eq(two.result.flags.some((f) => f.id === "thematic" && /limit/.test(f.text)), true);
-  const lone = recPortfolio([strong(1, "Large Cap Fund", "40000.00"), strong(2, "Mid Cap Fund", "40000.00"), thematic(3, "20000.00", bm(9, 15, 14))]);
-  eq([lone.by(2).status, lone.by(2).trim.toPct], ["sell", 15]);
+  const lone = recPortfolio([strong(1, "Large Cap Fund", "41500.00"), strong(2, "Mid Cap Fund", "41500.00"), thematic(3, "17000.00", bm(9, 15, 14))]);
+  eq([lone.by(2).status, lone.by(2).ruleId, lone.by(2).trim], ["hold", "fit-theme-limit", null]);   // 17%: strong, less than 10 points over → held
+  eq(lone.result.flags.some((f) => f.id === "thematic" && /is a strong fund, so it is held rather than sold/.test(f.text)), true);
+  const far = recPortfolio([strong(1, "Large Cap Fund", "37500.00"), strong(2, "Mid Cap Fund", "37500.00"), thematic(3, "25000.00", bm(9, 15, 14))]);
+  eq([far.by(2).status, far.by(2).trim.toPct], ["sell", 10]);   // 25%: more than 10 points above 10% → cut to the limit
 });
 
-test("Fit P6: a fund house above 40% → its INVEST calls become HOLD (no new money); within range nothing is sold", () => {
+test("Fit P6: fund house (v2.6) — within 3% below 50% no new money; above 50% only the extra is sold (strong funds held)", () => {
   const x = { amc: "AMC X" };
-  const { by, result } = recPortfolio([   // ₹30L → ideal 4–8; 6 funds
-    strong(1, "Large Cap Fund", "600000.00", x), strong(2, "Mid Cap Fund", "600000.00", x), strong(3, "Small Cap Fund", "150000.00", x),
-    strong(4, "Flexi Cap Fund", "600000.00"), strong(5, "Value Fund", "600000.00"), strong(6, "Focused Fund", "450000.00")]);
-  eq([by(0).ruleId, by(1).ruleId, by(2).ruleId], ["fit-amc-limit", "fit-amc-limit", "fit-small"]);   // Fund 3 is exactly 5%: cleaned up (v2.2)
-  eq([by(0).status, by(3).status, by(5).status], ["hold", "invest", "invest"]);
-  eq([exitsOf(result).length, result.fit.range], [1, { min: 4, max: 8, band: "₹25L–₹1Cr" }]);   // only the 5% clean-up
-  eq(result.flags.filter((f) => f.id === "amc").length, 1);
+  // ₹30L → ideal 4–8; AMC X = 48%: within the 3% room → its funds take no new money, nothing sold.
+  const near = recPortfolio([strong(1, "Large Cap Fund", "720000.00", x), strong(2, "Mid Cap Fund", "720000.00", x),
+    strong(4, "Flexi Cap Fund", "560000.00"), strong(5, "Value Fund", "500000.00"), strong(6, "Focused Fund", "500000.00")]);
+  eq([near.by(0).status, near.by(0).ruleId, near.by(1).ruleId, near.by(2).status], ["hold", "fit-amc-limit", "fit-amc-limit", "invest"]);
+  eq(/within 3% of the 50% limit/.test(near.by(0).reason), true);
+  eq(Object.values(near.result.suggestions).some((s) => s.status === "sell"), false);
+  eq(near.result.flags.some((f) => f.id === "amc" && /close to the 50% limit/.test(f.text)), true);
+  // AMC X = 52%, two strong funds: above the limit, but strong funds are held (not 10 points above) — no new money.
+  const inside = recPortfolio([strong(1, "Large Cap Fund", "780000.00", x), strong(2, "Mid Cap Fund", "780000.00", x),
+    strong(4, "Flexi Cap Fund", "480000.00"), strong(5, "Value Fund", "480000.00"), strong(6, "Focused Fund", "480000.00")]);
+  eq([inside.by(0).status, inside.by(1).status, inside.by(0).trim], ["hold", "hold", null]);
+  eq(inside.result.flags.some((f) => f.id === "amc" && /held rather than sold/.test(f.text)), true);
+  // AMC X = 52% with an average fund: owner — the partial sale starts right above 50% (no buffer): cut 2 points.
+  const avg = recPortfolio([strong(1, "Large Cap Fund", "780000.00", x), mixed(2, "Flexi Cap Fund", "780000.00", {}, x),
+    strong(4, "Mid Cap Fund", "480000.00"), strong(5, "Value Fund", "480000.00"), strong(6, "Focused Fund", "480000.00")]);
+  eq([avg.by(1).action, avg.by(1).trim.toPct.toFixed(1), avg.by(0).trim], ["partial-exit", "24.0", null]);
+  // AMC X = 60%: the extra 10 points are sold (the weaker fund first), the money goes to other fund houses.
+  const over = recPortfolio([strong(1, "Large Cap Fund", "1200000.00", x), mixed(2, "Flexi Cap Fund", "600000.00", {}, x),
+    strong(4, "Value Fund", "400000.00"), strong(5, "Focused Fund", "400000.00"), strong(6, "Contra Fund", "400000.00")]);
+  eq([over.by(1).status, over.by(1).action, over.by(1).trim.toPct], ["sell", "partial-exit", 10]);   // 20% → 10%: house back to 50%
+  eq(over.by(1).reason.includes("one fund house, AMC X, is 60.0% of the portfolio (limit 50%)"), true);
+  eq([over.by(0).status, over.by(0).ruleId], ["hold", "fit-amc-limit"]);   // the strong fund stays, no new money
+  eq(over.by(1).moveSplit.every((p) => !/^Fund [12] /.test(p.to)), true);   // never back into AMC X
+  eq(over.result.flags.some((f) => f.id === "amc" && /60\.0% of the portfolio was with AMC X/.test(f.text) && /Only the extra is sold/.test(f.text)), true);
 });
 
 test("Fit P7: within the ideal range and every limit → Stage 2 changes nothing", () => {
-  const { result } = recPortfolio([strong(1, "Large Cap Fund", "600000.00"), strong(2, "Mid Cap Fund", "600000.00"),
-    mixed(3, "Flexi Cap Fund", "600000.00"), mixed(4, "Value Fund", "600000.00"), indexHold(5, "600000.00")]);
+  // ₹30L → ideal 7–12 funds (v2.6); 7 funds of about 14% each.
+  const { result } = recPortfolio([strong(1, "Large Cap Fund", "430000.00"), strong(2, "Mid Cap Fund", "430000.00"), mixed(3, "Flexi Cap Fund", "430000.00"),
+    mixed(4, "Value Fund", "430000.00"), indexHold(5, "420000.00"), mixed(6, "Contra Fund", "430000.00"), mixed(7, "Focused Fund", "430000.00")]);
   eq([exitsOf(result).length, Object.values(result.suggestions).some((s) => s.stage === "portfolio"), result.fit.open], [0, false, []]);
   eq(result.flags.some((f) => ["count", "passive", "amc", "thematic"].includes(f.id)), false);
 });
@@ -1416,45 +1466,41 @@ test("Fit P8: Suggestion Box — folios, both plans, overlap pairs; written with
   eq(result.flags.every((f) => !/\bwe sold\b|you changed/i.test(f.text)), true);
 });
 
-test("Fit v2.1 C1: Mid / Small Cap funds together stay within the basket's limit, shared equally when alike", () => {
-  // ₹10L, 5 funds, no profile → Balanced: Small Cap ≤ 15%, Mid Cap ≤ 25%. Two alike Small Cap funds at 12% each = 24%.
-  const { by, result } = recPortfolio([strong(1, "Large Cap Fund", "300000.00"), strong(2, "Flexi Cap Fund", "260000.00"),
-    strong(3, "Small Cap Fund", "120000.00"), strong(4, "Small Cap Fund", "120000.00", { amc: "AMC 3" }), strong(5, "Mid Cap Fund", "200000.00")]);
-  eq([by(2).status, by(2).trim.toPct, by(3).status, by(3).trim.toPct], ["sell", 7.5, "sell", 7.5]);   // 15% shared 7.5 / 7.5
-  eq(by(4).status === "sell", false);   // Mid Cap 20% is within its 25% limit
-  eq(result.flags.some((f) => f.id === "category" && /Small Cap funds were 24\.0%/.test(f.text) && /Balanced/.test(f.text)), true);
+test("v2.6 X1: the mix is the limit — small caps 3+ points above → the weaker small cap fund is partly sold; no new money into small caps this review", () => {
+  // ₹10L, Moderate Growth (small 25%). Small caps: 2 + 17.6 + 14.4 = 34% of the equity.
+  const { by, result } = recPortfolio([strong(1, "Large Cap Fund", "400000.00"), strong(2, "Flexi Cap Fund", "200000.00"),
+    mixed(3, "Small Cap Fund", "220000.00"), strong(4, "Small Cap Fund", "180000.00")],
+  { fundHoldings: { S1: capMix("a", 95, 5, 0), S2: capMix("b", 60, 30, 10), M3: capMix("c", 5, 15, 80), S4: capMix("d", 5, 15, 80) } });
+  eq([by(2).status, by(2).action, by(2).trim.toPct.toFixed(2)], ["sell", "partial-exit", "10.75"]);   // 9 points of small caps / 80% = 11.25 sold
+  eq(/small caps are 34% of the equity, more than 3 points above the 25% of the Moderate Growth mix/.test(by(2).reason), true);
+  eq([by(3).status, by(3).ruleId], ["hold", "fit-mix-limit"]);   // strong: held, not sold — and not bought while small caps are sold
+  eq([by(0).status, by(0).ruleId], ["hold", "fit-mix-limit"]);   // large caps about 58%: more than 15 points above 40% — no new money
+  eq(result.flags.some((f) => f.id === "cap" && /Small caps were 34% of your equity/.test(f.text) && /Fund 4 \(Direct\) is strong, so held rather than sold/.test(f.text)), true);
 });
 
-test("Fit v2.1 C2: the basket sets the limit — Conservative Small Cap 10%, Growth 20%", () => {
-  const funds = () => [strong(1, "Large Cap Fund", "450000.00"), strong(2, "Flexi Cap Fund", "250000.00"), strong(3, "Small Cap Fund", "180000.00"),
-    strong(4, "Value Fund", "120000.00")];
-  const conservative = recPortfolio(funds(), { profile: { risk: { label: "Conservative" }, horizon: { label: "Long Term" } } });
-  const growth = recPortfolio(funds(), { profile: { risk: { label: "Aggressive" }, horizon: { label: "Long Term" } } });
-  eq([conservative.by(2).status, conservative.by(2).trim.toPct], ["sell", 10]);
-  eq(growth.by(2).status === "sell", false);   // 18% is within Growth's 20%
+test("v2.6 X2: every client is measured against Moderate Growth — the risk profile does not change the targets", () => {
+  const funds = () => [strong(1, "Large Cap Fund", "400000.00"), strong(2, "Flexi Cap Fund", "200000.00"), mixed(3, "Small Cap Fund", "220000.00"), strong(4, "Small Cap Fund", "180000.00")];
+  const holdings = { fundHoldings: { S1: capMix("a", 95, 5, 0), S2: capMix("b", 60, 30, 10), M3: capMix("c", 5, 15, 80), S4: capMix("d", 5, 15, 80) } };
+  const calls = (profile) => { const x = recPortfolio(funds(), { ...holdings, profile }); return [0, 1, 2, 3].map((i) => [x.by(i).status, x.by(i).trim?.toPct ?? null]); };
+  const base = calls(undefined);
+  eq([calls({ risk: { label: "Conservative" }, horizon: { label: "Short Term" } }), calls({ risk: { label: "Aggressive" }, horizon: { label: "Long Term" } })], [base, base]);
 });
 
-test("Fit v2.1 C3: a fund house above 25% takes no new money; with fewer than 4 funds its equal share is the limit", () => {
+test("Fit v2.1 C3: a fund house well under 50% takes new money; with 1 fund its whole share is the limit", () => {
   const x = { amc: "AMC X" };
   const { by } = recPortfolio([strong(1, "Large Cap Fund", "250000.00", x), strong(2, "Flexi Cap Fund", "250000.00"),
     strong(3, "Value Fund", "250000.00"), strong(4, "Focused Fund", "250000.00"), strong(5, "Large & Mid Cap Fund", "250000.00", x)]);
-  eq([by(0).ruleId, by(4).ruleId], ["fit-amc-limit", "fit-amc-limit"]);   // 20% each (within the one-fund limit); AMC X = 40%
-  eq([by(1).status, by(2).status], ["invest", "invest"]);
-  const three = recPortfolio([strong(1, "Large Cap Fund", "100000.00"), strong(2, "Flexi Cap Fund", "100000.00"), strong(3, "Value Fund", "100000.00")]);
-  eq([0, 1, 2].every((i) => three.by(i).ruleId !== "fit-amc-limit"), true);   // 33% each: their equal share, not over the limit
+  eq([by(0).status, by(4).status, by(1).status], ["invest", "invest", "invest"]);   // AMC X 40%: more than 3% under 50%; no one-fund limit
+  const one = recPortfolio([strong(1, "Large Cap Fund", "100000.00")]);
+  eq([one.by(0).status, one.by(0).trim], ["invest", null]);   // a single fund is its house's whole share: never cut
 });
 
-test("Fit v2.1 C4: money from a sale goes to Invest funds only while they have room under the one-fund limit", () => {
-  const funds = (big) => [strong(1, "Large Cap Fund", big), strong(2, "Flexi Cap Fund", big), strong(3, "Value Fund", big),
-    strong(4, "Focused Fund", big), strong(5, "Large & Mid Cap Fund", big), strong(6, "Small Cap Fund", "250000.00")];
-  const roomy = recPortfolio(funds("150000.00"));   // ₹10L: Small Cap 25% → 15%; five Invest funds at 15% have 25 points of room
-  // v2.2: the 10 points cut go to the Invest funds, each only up to its room — never to the Recommended Portfolio here.
-  eq([roomy.by(5).trim.toPct, roomy.by(5).moveSplit.every((p) => /^Fund [1-5] \(Direct\)$/.test(p.to))], [15, true]);
-  const full = recPortfolio([strong(1, "Large Cap Fund", "200000.00"), strong(2, "Flexi Cap Fund", "200000.00"), strong(3, "Value Fund", "200000.00"),
-    strong(4, "Focused Fund", "150000.00"), strong(5, "Small Cap Fund", "250000.00")]);   // the others are at 20% (room 5 < the 10 cut)
-  // v2.2: the one fund with room takes what fits (5 points, to 20%); only the rest goes to the Recommended Portfolio.
-  const parts = Object.fromEntries(full.by(4).moveSplit.map((p) => [p.to, p.pct.toFixed(1)]));
-  eq([full.by(4).trim.toPct, parts], [15, { "Fund 4 (Direct)": "5.0", "the Prosperr Recommended Portfolio": "5.0" }]);
+test("Fit v2.1 C4: money from a sale goes to Invest funds, never taking a fund house into its no-new-money zone", () => {
+  // AMC X at 48% takes no new money: the WEAK fund's money goes to the Flexi Cap fund.
+  const x = { amc: "AMC X" };
+  const house = recPortfolio([strong(1, "Large Cap Fund", "480000.00", x), strong(2, "Flexi Cap Fund", "170000.00"), strong(4, "Focused Fund", "100000.00", x),
+    { isin: "W", value: "250000.00", scheme: recScheme(3, "Value Fund"), stats: recStats(WEAK) }]);   // AMC X: 48 + 10 = 58% → cut; 3 funds kept
+  eq([house.by(0).ruleId, house.by(3).status, house.by(3).move], ["fit-amc-limit", "sell", "Fund 2 (Direct)"]);
 });
 
 test("Fit v2.1 C5: an index fund whose return to the index's date is missing is not called a poor tracker", () => {
@@ -1469,32 +1515,30 @@ test("Fit v2.1 C6: a gold fund exited because another gold fund is kept consolid
     strong(4, "Focused Fund", "17200.00"), strong(5, "Large & Mid Cap Fund", "17200.00"), gold(6, "8000.00", "Gold Fund A"), gold(7, "6000.00", "Gold Fund B")]);
   const golds = [by(5), by(6)], sold = golds.filter((s) => s.status === "sell"), kept = golds.find((s) => s.status !== "sell");
   eq([sold.length, Boolean(kept)], [1, true]);   // one exits for the fund count; the last gold fund stays
-  eq(/^Gold Fund [AB] \(Direct\)$/.test(sold[0].move), true);   // its money goes to the gold fund kept, not to equity
+  eq(/Gold Fund [AB] \(Direct\)/.test(sold[0].move), true);   // part of its money goes to the gold fund kept (v2.6: up to the 10% gold limit)
 });
 
-test("Fit v2.2 R1: duplicate gold — gold stays gold up to the 15% limit; the rest fills the portfolio's gap", () => {
+test("Fit v2.2 R1: duplicate gold above the 10% limit — the weaker goes, the other is cut to the limit; the rest goes to equity", () => {
   const gold = (code, value, name) => ({ isin: `G${code}`, value, scheme: recScheme(code, "FoF Domestic", { assetClass: "Other", schemeName: name }) });
-  // ₹1L, ideal 2–4 funds: Gold A 12% kept, Gold B 8% exits for the count → 3 points fit under 15%, 5 go to equity.
-  const { by, result } = recPortfolio([strong(1, "Large Cap Fund", "40000.00"), strong(2, "Flexi Cap Fund", "40000.00"),
+  // ₹1L: Gold A 12% + Gold B 8% = 20%, above 10% + 3%.
+  const { by } = recPortfolio([strong(1, "Large Cap Fund", "40000.00"), strong(2, "Flexi Cap Fund", "40000.00"),
     gold(3, "12000.00", "Gold Fund A"), gold(4, "8000.00", "Gold Fund B")]);
-  const goldSold = [by(2), by(3)].find((s) => s.status === "sell" && !s.trim);
-  const parts = Object.fromEntries(goldSold.moveSplit.map((p) => [p.to, p.pct.toFixed(1)]));
-  eq(Object.entries(parts).some(([to, pct]) => /^Gold Fund [AB]/.test(to) && pct === "3.0"), true);   // the kept gold fund up to 15%
-  eq(Object.entries(parts).filter(([to]) => !/^Gold Fund/.test(to)).reduce((t, [, pct]) => t + Number(pct), 0).toFixed(1), "5.0");   // the rest to equity
-  eq(result.flags.some((f) => f.id === "proceeds" && /Gold Fund [AB] \(Direct\) about ₹3,000/.test(f.text)), true);
+  eq([by(3).status, by(3).trim, by(2).trim.toPct], ["sell", null, 10]);   // B (smaller, weaker) fits inside the 10-point excess: exits; A cut to 10%
+  eq(by(3).moveSplit.every((p) => /^Fund [12] \(Direct\)$/.test(p.to)), true);   // gold is full at 10%: the money goes to equity
 });
 
 test("Fit v2.2 R2: small holdings are cleaned up whatever their record; the money goes to the same category first", () => {
   // ₹30L → ideal 4–8, small = below 100 / 8 × 0.25 = 3.125%. Fund 5 (Mid Cap, STRONG) is 2%: exits.
-  const { by, result } = recPortfolio([strong(1, "Large Cap Fund", "720000.00"), strong(2, "Flexi Cap Fund", "720000.00"),
-    strong(3, "Mid Cap Fund", "600000.00", { amc: "AMC 3" }), strong(4, "Value Fund", "900000.00"), strong(5, "Mid Cap Fund", "60000.00", { amc: "AMC 5" })]);
-  eq([by(4).status, by(4).ruleId, by(4).grade], ["sell", "fit-small", "STRONG"]);
-  eq(/not a view on the fund/.test(by(4).reason), true);
-  eq(by(4).move, "Fund 3 (Direct)");   // the Mid Cap fund marked Invest, which has room under the 25% Mid Cap limit
-  eq(result.flags.some((f) => f.id === "small" && /Fund 5 \(Direct\) is at or below 5% of the portfolio/.test(f.text)), true);
+  const { by, result } = recPortfolio([strong(1, "Large Cap Fund", "510000.00"), strong(2, "Flexi Cap Fund", "510000.00"),
+    strong(3, "Mid Cap Fund", "450000.00", { amc: "AMC 3" }), strong(4, "Value Fund", "510000.00"), strong(6, "Focused Fund", "510000.00"),
+    strong(7, "Large & Mid Cap Fund", "450000.00"), strong(5, "Mid Cap Fund", "60000.00", { amc: "AMC 5" })]);
+  eq([by(6).status, by(6).ruleId, by(6).grade], ["sell", "fit-small", "STRONG"]);
+  eq(/not a view on the fund/.test(by(6).reason), true);
+  eq(by(6).move, "Fund 3 (Direct)");   // the Mid Cap fund marked Invest, which has room under the 30% Mid Cap limit
+  eq(result.flags.some((f) => f.id === "small" && /Holdings of 3% or less/.test(f.text) && f.items.some((i) => /^Fund 5 \(Direct\) — 2\.0% .* → Fund 3 \(Direct\)$/.test(i))), true);   // v2.6: 7 funds → 3%
   // In the PDF the reason is a clean-up, not the fund's performance.
   const comment = fundCommentary({ name: "Fund 5", returns: { r1y: 20 }, benchmarkReturns: { r1y: 15 }, benchmark: "NIFTY Midcap 150 TRI",
-    call: { grade: "STRONG", ruleId: "fit-small", stage: "portfolio", move: by(4).move, moveSplit: by(4).moveSplit, fundWeightPct: 2 } }, "sell");
+    call: { grade: "STRONG", ruleId: "fit-small", stage: "portfolio", move: by(6).move, moveSplit: by(6).moveSplit, fundWeightPct: 2 } }, "sell");
   eq([/ahead of NIFTY Midcap 150 TRI/.test(comment), /at 2\.0% of the portfolio it is too small/.test(comment), /not a view on the fund/.test(comment), /consolidating the proceeds into Fund 3 \(Direct\)/.test(comment)], [true, true, true, true]);
   // The only debt / gold / hybrid fund is not sold for being small: that would change the asset mix.
   const debtOnly = recPortfolio([strong(1, "Large Cap Fund", "1450000.00"), strong(2, "Flexi Cap Fund", "1500000.00"),
@@ -1512,7 +1556,7 @@ test("Fit v2.2 R2b: two small gold funds — the larger stays (less selling and 
 test("Fit v2.3 R2c: the only overseas fund is kept however small, and new money is suggested for it", () => {
   const abroad = (code, value) => ({ isin: `O${code}`, value, scheme: recScheme(code, "FoF Overseas", { assetClass: "Other", schemeName: `Global Fund ${code}` }) });
   const one = recPortfolio([strong(1, "Large Cap Fund", "1500000.00"), strong(2, "Flexi Cap Fund", "1500000.00"), strong(3, "Value Fund", "1380000.00"), abroad(4, "120000.00")]);
-  eq([one.by(3).status === "sell", one.result.flags.some((f) => f.id === "overseas" && /only overseas fund, at 2\.7%/.test(f.text) && /about ₹3,30,000/.test(f.text))], [false, true]);
+  eq([one.by(3).status === "sell", one.result.flags.some((f) => f.id === "overseas" && /only overseas fund, at 2\.7%/.test(f.text) && /about ₹1,05,000/.test(f.text) && /about 5% of the portfolio/.test(f.text))], [false, true]);   // v2.6: the Moderate model's 5%
   // Two small overseas funds: the larger stays, the smaller consolidates into it.
   const two = recPortfolio([strong(1, "Large Cap Fund", "1500000.00"), strong(2, "Flexi Cap Fund", "1500000.00"), strong(3, "Value Fund", "1300000.00"), abroad(4, "150000.00"), abroad(5, "50000.00")]);
   eq([two.by(4).status, two.by(4).move, two.by(3).status === "sell"], ["sell", "Global Fund 4 (Direct)", false]);
@@ -1570,7 +1614,7 @@ test("Fit P9: 400 random portfolios — the safety rules hold in every one (seed
     const gold = all.filter(({ f }) => f.scheme.category === "FoF Domestic");
     if (gold.length) eq(gold.some(({ s }) => s.status !== "sell" || s.trim), true, `run ${run}: every gold fund exited`);
     // Money only moves to a fund that is INVEST in the final result (or, for gold / silver and overseas, the kept fund of
-    // its kind), and no fund is filled above the one-fund limit or a capped category above its limit by the money.
+    // its kind), and no fund house or capped category is filled above its limit by the money.
     const nameOf = (f) => `${f.scheme.schemeName} (${f.scheme.plan})`;
     const invest = new Set(all.filter(({ s }) => s.status === "invest").map(({ f }) => nameOf(f)));
     const inflow = new Map();
@@ -1578,21 +1622,17 @@ test("Fit P9: 400 random portfolios — the safety rules hold in every one (seed
       if (s.status !== "sell" || !s.moveSplit) continue;
       eq(Math.abs(s.moveSplit.reduce((t, p) => t + p.share, 0) - 1) < 1e-6, true, `run ${run}, ${f.isin}: shares add to 1`);
       for (const p of s.moveSplit) {
-        const keptSame = all.find(({ f: o, s: t }) => nameOf(o) === p.to && t.status !== "sell" && t.engine === s.engine && ["commodity", "overseas"].includes(s.engine));
+        const keptSame = all.find(({ f: o, s: t }) => nameOf(o) === p.to && t.status !== "sell" && t.engine === s.engine && ["commodity", "overseas", "debt", "arbitrage"].includes(s.engine));   // v2.6: debt money stays in debt
         eq(p.to === "the Prosperr Recommended Portfolio" || invest.has(p.to) || Boolean(keptSame), true, `run ${run}, ${f.isin}: money moved to ${p.to}`);
         inflow.set(p.to, (inflow.get(p.to) ?? 0) + p.pct);
       }
     }
     const after = (f, s) => (s.status === "sell" ? (s.trim ? s.trim.toPct : 0) : s.weightPct) + (inflow.get(nameOf(f)) ?? 0);
+    // v2.6: no one-fund limit; the money never takes a fund house above 50% (when it receives any).
     const keptCount = all.filter(({ s }) => s.status !== "sell" || s.trim).length;
-    for (const { f, s } of all) {
-      if (!inflow.has(nameOf(f)) || !["Large Cap Fund", "Mid Cap Fund", "Small Cap Fund", "Flexi Cap Fund", "Value Fund"].includes(f.scheme.category)) continue;
-      eq(after(f, s) <= Math.max(20, 100 / keptCount) + 1e-6, true, `run ${run}, ${f.isin}: filled above the one-fund limit`);
-    }
-    for (const [cat, limit] of [["Mid Cap Fund", 25], ["Small Cap Fund", 15]]) {
-      const group = all.filter(({ f }) => f.scheme.category === cat);
-      if (group.some(({ f }) => inflow.has(nameOf(f)))) eq(group.reduce((t, { f, s }) => t + after(f, s), 0) <= limit + 1e-6, true, `run ${run}: ${cat} filled above its limit`);
-    }
+    const bigHouse = all.filter(({ f }) => f.scheme.amc === "AMC Big");
+    if (bigHouse.some(({ f }) => inflow.has(nameOf(f)))) eq(bigHouse.reduce((t, { f, s }) => t + after(f, s), 0) <= Math.max(50, 100 / keptCount) + 1e-6, true, `run ${run}: fund house filled above 50%`);
+    // v2.6: no Mid / Small Cap fund caps (the mix is the limit; it needs stock-level holdings — see X1, X2, B1).
     // A Hold never sends new money to a fund that does not take it.
     for (const { f, s } of all) {
       const target = s.status === "hold" && /new money goes there/.test(s.reason) ? /same stocks as (.+?), the stronger/.exec(s.reason)?.[1] ?? /Same index as (.+?), which/.exec(s.reason)?.[1] : null;
@@ -1605,8 +1645,8 @@ test("Fit P9: 400 random portfolios — the safety rules hold in every one (seed
     // Equity index funds together stay at 20%, unless a lock or the exits left them lower.
     const idx = all.filter(({ f, s }) => f.scheme.category === "Index Funds" && !(s.status === "sell" && !s.trim));
     eq(idx.length <= result.fit.passiveMax, true, `run ${run}: too many index funds`);
-    // A cut smaller than the 1% minimum trade is not made, so the total may sit that little above 20%.
-    eq(idx.reduce((t, { s }) => t + (s.trim ? s.trim.toPct : s.weightPct), 0) <= 20 + 1 + 1e-6, true, `run ${run}: index funds above 20%`);
+    // v2.5: within the 3% sell buffer nothing is cut; v2.6: strong index funds are held up to 10 points above 20%.
+    eq(idx.reduce((t, { s }) => t + (s.trim ? s.trim.toPct : s.weightPct), 0) <= 20 + 10 + 1e-6, true, `run ${run}: index funds above 20% + tolerance`);
     eq(Array.isArray(result.flags) && result.flags.every((x) => typeof x.text === "string" && x.text.length > 10), true, `run ${run}: box`);
   }
 });
@@ -1648,10 +1688,9 @@ test("Stage 2 C3: no chain — a fund is never told to consolidate into a fund t
 
 test("Stage 2 C4: the best index tracker above the limit is replaced; a poor tracker never takes money", () => {
   const idx = (code, value, r3y, name = "NIFTY 50", code2 = "OB48") => ({ isin: `I${code}`, value, scheme: recScheme(code, "Index Funds", { assetClass: "Other", schemeName: `${name} Index Fund` }), stats: recStats({ r3y, benchmark: bm(10, 15, 14, name, code2) }) });
-  // Both track well and together are 12% each: 24% → 10% each.
+  // v2.6: both track well (STRONG) at 12% each — 24% is above 20% but less than 10 points: held, not cut.
   const both = recPortfolio([idx(1, "1,50,00,000.00", 14.9), idx(2, "1,50,00,000.00", 14.8, "NIFTY Next 50", "B2"), ...padding(9)]);
-  eq([both.by(0).trim?.toPct.toFixed(1), both.by(1).trim?.toPct.toFixed(1)], ["10.0", "10.0"]);
-  eq(both.by(0).ruleId, "fit-trim");
+  eq([both.by(0).status, both.by(0).ruleId, both.by(0).trim, both.by(1).trim], ["hold", "fit-index-limit", null, null]);
   // One good, one poor: the better one keeps the larger share.
   const one = recPortfolio([idx(1, "2,00,00,000.00", 14.9), idx(2, "2,00,00,000.00", 13.5, "NIFTY Next 50", "B2"), ...padding(9)]);
   eq([one.by(0).trim?.toPct.toFixed(1), one.by(1).trim?.toPct.toFixed(1)], ["12.0", "8.0"]);
@@ -1665,41 +1704,45 @@ test("Stage 2 C4: the best index tracker above the limit is replaced; a poor tra
 
 test("Stage 2 C5: a weak ELSS kept by its lock-in stays in the fund count", () => {
   const tx = [{ date: "2026-01-01", description: "Purchase", amount: 1000, units: 100, price: 10, unitBalance: null, raw: {} }];
-  const { result } = recPortfolio([mixed(1, "Flexi Cap Fund", "20000.00"), mixed(2, "Value Fund", "20000.00"), mixed(3, "Mid Cap Fund", "20000.00"), mixed(4, "Small Cap Fund", "20000.00"),
-    { isin: "E", value: "20000.00", units: "100.000", scheme: recScheme(9, "ELSS (Tax Saver)"), stats: recStats(WEAK), txns: tx }]);
-  eq([result.fit.exits, result.fit.fundsAfter], [1, 4]);
+  // ₹1L, 8 funds → ideal 3–6. The locked ELSS still counts, so 2 funds must go (each 12.5%: half now, half next review).
+  const { by, result } = recPortfolio([mixed(1, "Flexi Cap Fund", "12500.00"), mixed(2, "Value Fund", "12500.00"), mixed(3, "Mid Cap Fund", "12500.00"), mixed(4, "Small Cap Fund", "12500.00"),
+    mixed(5, "Contra Fund", "12500.00"), mixed(6, "Focused Fund", "12500.00"), mixed(7, "Multi Cap Fund", "12500.00"),
+    { isin: "E", value: "12500.00", units: "100.000", scheme: recScheme(9, "ELSS (Tax Saver)"), stats: recStats(WEAK), txns: tx }]);
+  eq([by(7).status, by(7).ruleId], ["hold", "elss-locked"]);
+  eq(Object.values(result.suggestions).filter((s) => s.trim?.limit === "count-phase").length, 2);
 });
 
-test("Stage 2 C6: overseas funds share a 30% limit, equally or with more for the clearly better one", () => {
+test("Stage 2 C6: overseas funds share the 10% limit (v2.6), equally or with more for the clearly better one", () => {
   const over = (code, name, value, r3y = 14.9) => ({ isin: `O${code}`, value, scheme: recScheme(code, "Index Funds", { assetClass: "Other", schemeName: name }), stats: recStats({ r3y, benchmark: bm(10, 15, 14, name, `B${code}`) }) });
   const alike = recPortfolio([over(1, "S&P 500 Index Fund", "2,00,00,000.00"), over(2, "NASDAQ 100 Index Fund", "2,00,00,000.00"), ...padding(7)]);
   const shares = [alike.by(0), alike.by(1)].map((x) => (x.trim ? x.trim.toPct : x.weightPct));
-  eq(shares.reduce((a, b) => a + b, 0) <= 30.001, true);
+  eq(shares.reduce((a, b) => a + b, 0) <= 10.001, true);
   eq(alike.by(0).status === "invest" || alike.by(1).status === "invest", false);
   const fof = (code, value, stats) => ({ isin: `F${code}`, value, scheme: recScheme(code, "FoF Overseas", { assetClass: "Other" }), stats });
   const lead = recPortfolio([fof(1, "2,50,00,000.00", recStats({ r3y: 20, r5y: 18, sharpe3y: 1.4, maxDrawdown3y: -10, consistency: 90 })),
     fof(2, "2,50,00,000.00", recStats({ r3y: 10, r5y: 9, sharpe3y: 0.3, maxDrawdown3y: -30, consistency: 20 })), ...padding(5)]);
-  eq([lead.by(0).trim.toPct.toFixed(0), lead.by(1).trim.toPct.toFixed(0)], ["18", "12"]);
+  eq([lead.by(0).trim.toPct.toFixed(0), lead.by(1).trim.toPct.toFixed(0)], ["6", "4"]);
 });
 
-test("Stage 2 C6b: debt and arbitrage — above 20% is left alone, at most 2–3 funds, equal shares, money stays in debt", () => {
+test("Stage 2 C6b: debt and arbitrage — no limit of their own, at most 2–3 funds, equal shares, money stays in debt", () => {
   const debt = (code, value, cat, stats) => ({ isin: `D${code}`, value, scheme: recScheme(code, cat, DEBT), stats: recStats({ ...DEBT_MEDIAN, ...stats }), group: recGroup(DEBT_MEDIAN) });
   const alone = recPortfolio([debt(1, "70,00,000.00", "Liquid Fund"), strong(2, "Flexi Cap Fund", "15,00,000.00"), strong(3, "Mid Cap Fund", "15,00,000.00")]);
-  eq(alone.by(0).status === "sell", false);   // 70%, but debt is outside the 20% limit
+  // v2.6: 70% in one fund house is above 50% + 3%: the extra is sold even for a debt fund (no debt fund elsewhere takes it).
+  eq([alone.by(0).status, alone.by(0).trim.toPct, alone.by(0).move], ["sell", 50, "the Prosperr Recommended Portfolio"]);
   const many = recPortfolio([debt(1, "30,00,000.00", "Liquid Fund", { r3y: 8, r5y: 7.5, r1y: 8, quartile3y: 1 }), debt(2, "10,00,000.00", "Corporate Bond Fund", { r3y: 7.2, r5y: 6.7, quartile3y: 2 }),
     debt(3, "10,00,000.00", "Gilt Fund", { r3y: 7.1, r5y: 6.6, quartile3y: 2 }), debt(4, "10,00,000.00", "Short Duration Fund", { r3y: 7.05, r5y: 6.55, quartile3y: 2 }), ...padding(4).map((f) => ({ ...f, value: "10,00,000.00" }))]);
   const calls = [0, 1, 2, 3].map((i) => many.by(i));
   eq(calls.filter((x) => x.status === "sell" && !x.trim).length >= 1, true);
   const debtNames = new Set([1, 2, 3, 4].map((code) => `Fund ${code} (Direct)`));
-  // The money stays in debt funds while one can take it; past the fund house's 25% it goes to the Recommended Portfolio.
   eq(calls.filter((x) => x.moveSplit).every((x) => x.moveSplit.every((p) => debtNames.has(p.to) || p.to === "the Prosperr Recommended Portfolio")), true);
   eq(calls.filter((x) => x.moveSplit).some((x) => x.moveSplit.some((p) => debtNames.has(p.to))), true);
 });
 
-test("Stage 2 C6c: the Large / Mid / Small basket is the lower of what risk and horizon allow", () => {
+test("Stage 2 C6c: every client is measured against the Moderate Growth mix (v2.6, owner)", () => {
   const b = (risk, horizon) => capBasket({ risk: { label: risk }, horizon: { label: horizon } }, RECOMMENDATION).label;
-  eq([b("Aggressive", "Long Term"), b("Aggressive", "Short Term"), b("Moderate", "Long Term"), b("Conservative", "Long Term"), b(null, null), b("Aggressive", null)],
-     ["Growth", "Conservative", "Balanced", "Conservative", "Balanced", "Growth"]);
+  eq([b("Aggressive", "Long Term"), b("Conservative", "Short Term"), b(null, null)], ["Moderate Growth", "Moderate Growth", "Moderate Growth"]);
+  const mix = Object.fromEntries(RECOMMENDATION.fit.capBaskets.map((x) => [x.label, [x.large, x.mid, x.small]]));
+  eq([mix["Moderate Growth"], mix.Aggressive], [[40, 35, 25], [25, 35, 40]]);
 });
 
 test("Stage 2 C6d: index prices a day behind the NAVs — the comparison uses the fund on the index's own date", () => {
@@ -1717,13 +1760,15 @@ test("Auto Y2: a gold-mining FoF is overseas equity, not gold; overseas funds in
   eq([by(0), by(1)].some((x) => x.reason.includes("sectoral / thematic funds are")), false);
 });
 
-test("Stage 2 C9: sale money stays on its side — equity to equity, debt to debt; a debt fund is not stopped at 20%", () => {
-  const debt = (code, value, cat) => ({ isin: `D${code}`, value, scheme: recScheme(code, cat, DEBT), stats: recStats({ ...DEBT_MEDIAN, r3y: 7.5, r5y: 7, quartile3y: 1 }), group: recGroup(DEBT_MEDIAN) });
-  const { by } = recPortfolio([debt(1, "30,00,000.00", "Liquid Fund"), debt(2, "20,00,000.00", "Corporate Bond Fund"),
-    { isin: "W", value: "20,00,000.00", scheme: recScheme(3, "Large Cap Fund"), stats: recStats(WEAK) }]);
-  // 43% and 29%: outside the 20% limit, but two debt funds are kept equal — the larger is cut and its money stays in debt.
-  eq([by(0).status, by(0).trim?.toPct.toFixed(1), by(0).move, by(1).status], ["sell", "35.7", "Fund 2 (Direct)", "invest"]);
-  eq([by(2).status, by(2).move], ["sell", "the Prosperr Recommended Portfolio"]);   // no equity fund takes it: never into debt
+test("Stage 2 C9: debt funds take no new money (v2.6); a debt sale's money stays in debt; equity money never goes to debt", () => {
+  const debt = (code, value, cat, r3y) => ({ isin: `D${code}`, value, scheme: recScheme(code, cat, DEBT), stats: recStats({ ...DEBT_MEDIAN, r3y, r5y: r3y - 0.5, quartile3y: 1 }), group: recGroup(DEBT_MEDIAN) });
+  // ₹70L → ideal 7–12, so 2 debt funds are enough: the third (weakest) goes into the debt funds kept.
+  const { by } = recPortfolio([debt(1, "10,00,000.00", "Liquid Fund", 7.6), debt(2, "10,00,000.00", "Corporate Bond Fund", 7.5), debt(3, "5,00,000.00", "Gilt Fund", 7.4),
+    strong(4, "Large Cap Fund", "15,00,000.00"), strong(5, "Mid Cap Fund", "10,00,000.00"), strong(6, "Small Cap Fund", "10,00,000.00"),
+    { isin: "W", value: "10,00,000.00", scheme: recScheme(7, "Value Fund"), stats: recStats(WEAK) }]);
+  eq([by(0).status, by(0).ruleId, by(1).ruleId], ["hold", "no-new-money-debt", "no-new-money-debt"]);
+  eq([by(2).status, /^Fund [12] \(Direct\)/.test(by(2).move)], ["sell", true]);   // the weakest debt fund: its money stays in debt
+  eq([by(6).status, by(6).moveSplit.every((p) => !/^Fund [123] /.test(p.to))], ["sell", true]);   // equity money never into debt
 });
 
 test("Stage 2 C10: index funds — a second fund on the same index goes first; a stub left by a cut exits in full", () => {
@@ -1741,7 +1786,7 @@ test("Stage 2 C11: same index, tracking within 0.5 pp — the large holding stay
   const { by } = recPortfolio([idx(1, "1,50,00,000.00", 14.85), idx(2, "3,00,000.00", 14.95), ...padding(8)]);
   eq([by(0).status, by(1).status, by(1).ruleId, by(1).move], ["invest", "sell", "fit-small", "NIFTY 50 Index Fund 1 (Direct)"]);   // 0.1 pp better tracking: the large fund leads; v2.2: the 0.3% stub is cleaned up into it
   const one = recPortfolio([strong(1, "Flexi Cap Fund", "9,00,000.00")]);
-  eq(one.result.flags.some((f) => f.id === "count" && /holds 1 fund, fewer than/.test(f.text)), true);
+  eq(one.result.flags.some((f) => f.id === "count" && /You hold 1 fund; a portfolio of this size is best spread over/.test(f.text)), true);
 });
 
 test("Auto Y1: 1-year rule, young funds only — bottom quarter: recovering → HOLD, not → SELL; an established fund is not judged on 1Y", () => {
@@ -1758,20 +1803,411 @@ test("Auto Y1: 1-year rule, young funds only — bottom quarter: recovering → 
   eq(established.grade, "MIXED");
 });
 
-test("Stage 2 C7: consolidation is staged by value; the box says how far this review goes", () => {
+test("Stage 2 C7: consolidation is staged — a third of the funds and 25% of the value per review; the box says so", () => {
   const cats = ["Flexi Cap Fund", "Value Fund", "Mid Cap Fund", "Small Cap Fund", "Multi Cap Fund", "Contra Fund", "Focused Fund", "Dividend Yield Fund", "Large & Mid Cap Fund", "Large Cap Fund"];
-  const funds = cats.map((cat, i) => mixed(i + 1, cat, "1,00,00,000.00", { r3y: 15.1 + i / 10 }));
-  const many = [...funds, ...funds.map((f, i) => ({ ...f, isin: `X${i}`, scheme: recScheme(i + 50, `${cats[i]} B`) }))];
-  const { result } = recPortfolio(many);   // 20 funds, ideal 6–13: seven must go, but 25% of the value allows five
-  eq([result.fit.exits, result.fit.fundsAfter, result.fit.staged], [5, 15, true]);
-  eq(result.flags.some((f) => f.id === "count" && /staged over later reviews/.test(f.text)), true);
+  const one = (i, suffix) => ({ ...mixed(i + 1, cats[i % 10], "40,00,000.00", { r3y: 15.1 + i / 100 }), isin: `${suffix}${i}`, scheme: recScheme(i + 1, `${cats[i % 10]}${suffix}`) });
+  const many = [...Array(30)].map((_, i) => one(i, ["", " B", " C"][Math.floor(i / 10)]));
+  const { result } = recPortfolio(many);   // 30 funds of 3.3%, ₹12 crore → ideal 12–20: ten must go; 25% of the value allows seven
+  eq([result.fit.exits, result.fit.fundsAfter, result.fit.staged], [7, 23, true]);
+  eq(result.flags.some((f) => f.id === "count" && /consolidated over the next reviews/.test(f.text)), true);
 });
 
 test("Stage 2 C8: a partial sale counts only the amount sold, the rest stays as Hold", () => {
-  const { by } = recPortfolio([strong(1, "Flexi Cap Fund", "40000.00"), mixed(2, "Value Fund", "20000.00"), mixed(3, "Mid Cap Fund", "20000.00"), mixed(4, "Small Cap Fund", "10000.00"), mixed(5, "Contra Fund", "10000.00")]);
-  eq([by(0).status, by(0).trim.toPct, Math.round(by(0).trim.amount)], ["sell", 20, 20000]);
-  eq(by(0).reason.includes("from 40.0% to 20.0%"), true);
+  // v2.6: one fund house at 60% (an average fund) → cut to 50%.
+  const x = { amc: "AMC X" };
+  const { by } = recPortfolio([mixed(1, "Value Fund", "60000.00", {}, x), mixed(2, "Large Cap Fund", "20000.00"), mixed(3, "Flexi Cap Fund", "10000.00"), mixed(4, "Contra Fund", "10000.00")]);
+  eq([by(0).status, by(0).action, by(0).trim.toPct, Math.round(by(0).trim.amount)], ["sell", "partial-exit", 50, 10000]);
+  eq(by(0).reason.includes("from 60.0% to 50.0%"), true);
   eq(by(0).move !== null, true);
+});
+
+// ---------- v2.5: one fund, one call; buffers; the advisor's calls ----------
+test("v2.5 S1: the same fund gets the same FUND call in every portfolio; only the portfolio action differs", () => {
+  // Fund 1 is STRONG. Client A holds it at 3% (cleaned up), client B at 15% (Invest).
+  const a = recPortfolio([strong(1, "Flexi Cap Fund", "30000.00"), strong(2, "Large Cap Fund", "170000.00"), strong(3, "Value Fund", "170000.00"),
+    strong(4, "Focused Fund", "170000.00"), strong(5, "Large & Mid Cap Fund", "170000.00"), strong(6, "Multi Cap Fund", "170000.00"), strong(7, "Contra Fund", "120000.00")]);
+  const b = recPortfolio([strong(1, "Flexi Cap Fund", "150000.00"), strong(2, "Large Cap Fund", "170000.00"), strong(3, "Value Fund", "170000.00"),
+    strong(4, "Focused Fund", "170000.00"), strong(5, "Large & Mid Cap Fund", "170000.00"), strong(6, "Contra Fund", "170000.00")]);
+  eq([a.by(0).fund.call, b.by(0).fund.call], ["invest", "invest"]);   // the fund's own call: identical
+  eq([a.by(0).action, a.by(0).ruleId, b.by(0).action], ["full-exit", "fit-small", "invest"]);   // the portfolio action: clean-up first
+  // A WEAK fund is Sell in every portfolio, at any share.
+  const w = (v) => ({ isin: "W", value: v, scheme: recScheme(9, "Contra Fund"), stats: recStats(WEAK) });
+  eq([recPortfolio([w("10000.00"), strong(2, "Large Cap Fund", "90000.00")]).by(0).fund.call, recPortfolio([w("90000.00"), strong(2, "Large Cap Fund", "10000.00")]).by(0).fund.call], ["sell", "sell"]);
+});
+
+test("v2.5 S2: a Regular plan is judged on its Direct plan — both plans of a fund get the same call", () => {
+  const regular = recScheme(1, "Large Cap Fund", { plan: "Regular", schemeName: "Tata Large Cap Fund", amc: "Tata" });
+  const direct = recScheme(2, "Large Cap Fund", { plan: "Direct", schemeName: "Tata Large Cap Fund", amc: "Tata" });
+  eq(directTwins({ R: regular }, [regular, direct]).R.schemeCode, 2);
+  const funds = () => [{ isin: "R", value: "100000.00", scheme: regular, stats: recStats(IN_LINE) }, strong(3, "Flexi Cap Fund", "100000.00"), strong(4, "Value Fund", "100000.00"),
+    strong(5, "Focused Fund", "100000.00"), strong(6, "Contra Fund", "100000.00"), strong(7, "Multi Cap Fund", "100000.00")];
+  const own = recPortfolio(funds());
+  const twin = recPortfolio(funds(), { twins: { R: direct }, extraStats: [{ scheme: direct, stats: recStats() }] });
+  eq([own.by(0).fund.call, twin.by(0).fund.call, twin.by(0).fund.judgedOn], ["hold", "invest", "Direct"]);
+  eq(twin.by(0).notes.some((n) => /Judged on its Direct plan/.test(n)), true);
+  // No Direct statistics: judged on its own plan, as before.
+  eq(recPortfolio(funds(), { twins: { R: direct } }).by(0).fund.call, "hold");
+});
+
+test("v2.6 B1: the mix — new money held back only 15 points above the share; a sale from 3 points above (capped at ₹5 lakh)", () => {
+  // Moderate Growth: small caps 25% of the equity. S1 strong, M2 average; the large caps are split over two fund houses.
+  const run = (s1, s2, scale = 10000) => recPortfolio([strong(1, "Small Cap Fund", `${s1 * scale}.00`), mixed(2, "Small Cap Fund", `${s2 * scale}.00`),
+    strong(3, "Large Cap Fund", `${((100 - s1 - s2) / 2) * scale}.00`), strong(5, "Focused Fund", `${((100 - s1 - s2) / 2) * scale}.00`)],
+    { fundHoldings: { S1: capMix("a", 0, 0, 100), M2: capMix("b", 0, 0, 100), S3: capMix("c", 100, 0, 0), S5: capMix("e", 100, 0, 0) } });
+  eq([run(12, 11).by(0).status, run(13, 14).by(0).status], ["invest", "invest"]);   // 23% and 27%: softer — still new money (SIPs dilute)
+  eq([run(13, 14).by(1).trim, run(13, 14).by(0).trim], [null, null]);   // 27%: inside the sell buffer — nothing sold
+  const over = run(13, 16);   // 29% → the average fund is cut by 4 points; the strong one is held and takes no new money
+  eq([over.by(1).action, over.by(1).trim.toPct.toFixed(1), over.by(0).status, over.by(0).ruleId], ["partial-exit", "12.0", "hold", "fit-mix-limit"]);
+  const big = run(13, 13.5, 500000);   // ₹5 crore: the buffer is ₹5 lakh = 1%, so 26.5% is cut by 1.5 points
+  eq(big.by(1).trim.toPct.toFixed(1), "12.0");
+  // Large caps far above 40%: the large-cap fund holds back only beyond 55% (15 points over).
+  eq([run(10, 11).by(2).status], ["hold"]);   // large caps are 79% of the equity here
+});
+
+test("v2.6 P1: the advisor's Partial sell — that share of the fund is sold, the rest stays, and the portfolio is decided around it", () => {
+  const funds = () => [strong(1, "Large Cap Fund", "400000.00"), strong(2, "Flexi Cap Fund", "300000.00"), mixed(3, "Value Fund", "200000.00"), strong(4, "Focused Fund", "100000.00")];
+  const base = recPortfolio(funds());
+  eq(base.by(2).status, "hold");
+  const part = recPortfolio(funds(), { overrides: { 2: "partial" } });   // default: half the fund
+  eq([part.by(2).status, part.by(2).action, part.by(2).ruleId, part.by(2).trim.toPct, Math.round(part.by(2).trim.amount)], ["sell", "partial-exit", "advisor-partial", 10, 100000]);
+  eq(part.by(2).reason.startsWith("Set to Partial sell by the advisor (50% of this fund). We recommend selling part of Fund 3 (Direct): about ₹1,00,000, bringing it from 20.0% to 10.0%"), true);
+  eq(part.result.flags.some((f) => f.id === "trim" && f.items.some((i) => /^Fund 3 \(Direct\): from 20\.0% to 10\.0% — sell about ₹1,00,000; set to Partial sell by the advisor/.test(i))), true);
+  eq(part.result.flags.some((f) => f.id === "proceeds" && /about ₹1,00,000/.test(f.text)), true);
+  // The advisor's own amount: 25% of the fund.
+  const quarter = recPortfolio(funds(), { overrides: { 2: "partial" }, partialSell: { 2: 25 } });
+  eq([quarter.by(2).trim.toPct, Math.round(quarter.by(2).trim.amount)], [15, 50000]);
+  // A fund the logic cut partly, set to Sell by the advisor: a full exit.
+  const full = recPortfolio([strong(1, "Small Cap Fund", "300000.00"), strong(2, "Large Cap Fund", "400000.00"), strong(3, "Flexi Cap Fund", "300000.00")], { overrides: { 0: "sell" } });
+  eq([full.by(0).status, full.by(0).action, full.by(0).trim], ["sell", "full-exit", null]);
+});
+
+test("v2.6 K1: two gold funds and two debt funds that are not weak — kept under the usual limits, not forced into one", () => {
+  const gold = (code, value, name, r3y) => ({ isin: `G${code}`, value, scheme: recScheme(code, "Gold ETF", { assetClass: "Other", schemeName: name, plan: "ETF" }), stats: recStats({ r3y }) });
+  const debt = (code, value, stats) => ({ isin: `D${code}`, value, scheme: recScheme(code, "Corporate Bond Fund", DEBT), stats: recStats({ ...DEBT_MEDIAN, ...stats }), group: recGroup(DEBT_MEDIAN) });
+  // ₹30L → ideal 4–8 funds; 7 funds: no fund-count exits. Gold 10% together (under 15%), debt 2 funds (the limit).
+  const { by, result } = recPortfolio([strong(1, "Large Cap Fund", "1000000.00"), strong(2, "Flexi Cap Fund", "900000.00"), strong(8, "Mid Cap Fund", "500000.00"),
+    gold(3, "150000.00", "Gold ETF A", 14), gold(4, "150000.00", "Gold ETF B", 16),
+    debt(6, "150000.00", { r3y: 7.2, r5y: 6.7, quartile3y: 2 }), debt(7, "150000.00", { r3y: 7.9, r5y: 7.4, quartile3y: 1 })]);
+  eq([3, 4, 5, 6].map((i) => by(i).status === "sell"), [false, false, false, false]);
+  eq(result.flags.some((f) => f.id === "kinds" || /^weak-/.test(f.id)), false);
+});
+
+test("v2.6 K2: every debt fund weak → all sold, and the best fund of the category is suggested by name", () => {
+  const weakDebt = (code, value) => ({ isin: `D${code}`, value, scheme: recScheme(code, "Corporate Bond Fund", DEBT), stats: recStats({ ...DEBT_MEDIAN, r3y: 5, r5y: 5, rank3y: 28, quartile3y: 4, consistency: 20, sharpeQuartile: 4, sharpe3y: 0.1, maxDrawdown3y: -3 }), group: recGroup(DEBT_MEDIAN) });
+  const picks = { "Direct|Debt|Corporate Bond Fund": { code: 999, name: "Best Corporate Bond Fund - Direct Plan - Growth", plan: "Direct", category: "Corporate Bond Fund", r3y: 8.1, r5y: 7.6 } };
+  const { by, result } = recPortfolio([strong(1, "Large Cap Fund", "400000.00"), strong(2, "Flexi Cap Fund", "400000.00"), weakDebt(3, "120000.00"), weakDebt(4, "80000.00")], { categoryPicks: picks });
+  eq([by(2).status, by(3).status], ["sell", "sell"]);
+  eq(/All 2 debt funds you hold are weak in their categories — sell and invest in Best Corporate Bond \(Direct\)/.test(by(2).reason), true);
+  eq(by(2).move, "Best Corporate Bond (Direct)");
+  eq(result.flags.some((f) => f.id === "weak-debt" && /invest(ing)? in Best Corporate Bond \(Direct\) — the best fund of the Corporate Bond Fund category we track \(3Y 8\.1% a year, 5Y 7\.6%\)/.test(f.text)), true);
+  eq(result.flags.some((f) => f.id === "proceeds" && f.items.some((i) => /^Best Corporate Bond \(Direct\) — about ₹2,00,000/.test(i))), true);
+  // No pick available: the Recommended Portfolio, as before.
+  eq(recPortfolio([strong(1, "Large Cap Fund", "400000.00"), strong(2, "Flexi Cap Fund", "400000.00"), weakDebt(3, "200000.00")]).by(2).move, "the Prosperr Recommended Portfolio");
+});
+
+test("v2.6 S1: a strong fund over a limit is held, not partly sold — until its group is more than 10 points above the limit", () => {
+  const x = { amc: "AMC X" };
+  // AMC X 58% (two strong funds): above 53% but less than 60% → held, no new money, nothing sold.
+  const held = recPortfolio([strong(1, "Large Cap Fund", "290000.00", x), strong(2, "Flexi Cap Fund", "290000.00", x), strong(3, "Value Fund", "220000.00"), strong(4, "Focused Fund", "200000.00")]);
+  eq([held.by(0).status, held.by(0).ruleId, held.by(0).trim, held.by(1).trim], ["hold", "fit-amc-limit", null, null]);
+  eq(held.result.flags.some((f) => f.id === "amc" && /held rather than sold — new money goes to other funds until this comes back within the limit/.test(f.text)), true);
+  // AMC X 64%: more than 10 points above → cut back to 50%.
+  const far = recPortfolio([strong(1, "Large Cap Fund", "320000.00", x), strong(2, "Flexi Cap Fund", "320000.00", x), strong(3, "Value Fund", "180000.00"), strong(4, "Focused Fund", "180000.00")]);
+  eq([far.by(0), far.by(1)].reduce((t, c) => t + (c.trim ? c.trim.cutPct : 0), 0).toFixed(1), "14.0");
+});
+
+test("v2.6 P10: 300 random portfolios with stock-level holdings — the mix, debt and strong-fund rules hold together", () => {
+  let seed = 20261204;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const pick = (list) => list[Math.floor(rnd() * list.length)];
+  const KINDS = [["Large Cap Fund", [92, 7, 1]], ["Mid Cap Fund", [10, 70, 20]], ["Small Cap Fund", [3, 17, 80]], ["Flexi Cap Fund", [65, 22, 13]], ["Value Fund", [70, 20, 10]],
+    ["Gold ETF", null], ["Liquid Fund", null], ["Sectoral/Thematic", [60, 25, 15]], ["Index Funds", [100, 0, 0]]];
+  for (let run = 0; run < 300; run++) {
+    const n = 2 + Math.floor(rnd() * 14), funds = [], holdings = {};
+    for (let i = 0; i < n; i++) {
+      const [cat, mix] = pick(KINDS), code = run * 100 + i + 1, isin = `P${code}`;
+      const extra = cat === "Gold ETF" || cat === "Index Funds" ? { assetClass: "Other", plan: cat === "Gold ETF" ? "ETF" : "Direct" } : cat === "Liquid Fund" ? { ...DEBT } : {};
+      if (rnd() < 0.25) extra.amc = "AMC Big";
+      const stats = cat === "Liquid Fund" ? recStats(pick([DEBT_MEDIAN, { ...DEBT_MEDIAN, r3y: 8, r5y: 7.5, quartile3y: 1 }]))
+        : recStats(pick([{}, IN_LINE, WEAK, { benchmark: bm(9, 15, 14) }, { benchmark: bm(12, 17.3, 15.5) }]));
+      funds.push({ isin, value: (200000 * (0.05 + rnd())).toFixed(2), scheme: recScheme(code, cat, extra), stats, group: cat === "Liquid Fund" ? recGroup(DEBT_MEDIAN) : undefined });
+      if (mix) holdings[isin] = capMix(isin, ...mix);
+    }
+    const profile = pick([null, { risk: { label: "Conservative" }, horizon: { label: "Long Term" } }, { risk: { label: "Aggressive" }, horizon: { label: "Long Term" } }]);
+    const { result, by } = recPortfolio(funds, { fundHoldings: holdings, ...(profile ? { profile } : {}) });
+    const all = funds.map((f, i) => ({ f, s: by(i) }));
+    const label = `run ${run}`;
+    for (const { s } of all) {
+      eq(["invest", "hold", "sell", "review"].includes(s.status), true, label);
+      if (s.moveSplit) eq(Math.abs(s.moveSplit.reduce((t, p) => t + p.share, 0) - 1) < 1e-6, true, `${label}: shares add to 1`);
+      // A strong fund is partly sold for a limit only when its group is more than 10 points above that limit.
+      if (s.grade === "STRONG" && s.ruleId === "fit-trim") {
+        const m = /are ([\d.]+)% of the (?:portfolio|equity)[^(]*\(limit (\d+)%\)|is ([\d.]+)% of the portfolio \(limit (\d+)%\)|caps are (\d+)% of the equity, more than 3 points above the (\d+)%/.exec(s.reason);
+        const [g, l] = m ? (m[1] ? [m[1], m[2]] : m[3] ? [m[3], m[4]] : [m[5], m[6]]).map(Number) : [null, null];
+        eq(g === null || g >= l + 10 - 1e-6, true, `${label}: strong fund cut at ${g}% against ${l}%`);
+      }
+    }
+    // Debt: at most 2 funds kept (v2.6: one per kind only when all of the kind are weak — then none is kept).
+    eq(all.filter(({ f, s }) => f.scheme.category === "Liquid Fund" && s.status !== "sell").length <= 2, true, `${label}: more than 2 debt funds kept`);
+  }
+});
+
+// ---------- v2.6: the reason for a call the advisor chose ----------
+const advisorCase = (fundStats, choice, extraFunds = []) => {
+  const base = [{ isin: "A", value: "300000.00", scheme: recScheme(1, "Flexi Cap Fund"), stats: recStats(fundStats) },
+    strong(2, "Large Cap Fund", "250000.00"), strong(3, "Value Fund", "250000.00"), strong(4, "Focused Fund", "200000.00"), ...extraFunds];
+  return recPortfolio(base, { overrides: { 0: choice } }).by(0);
+};
+
+test("v2.6 R1: Hold chosen by the advisor — why no more is needed, then the good points of a fund that is doing well", () => {
+  // A second Flexi Cap fund: the category is covered. The fund beats its category by 2.0 pp on 3Y (17 vs 15).
+  const s = advisorCase({}, "hold", [strong(5, "Flexi Cap Fund", "100000.00")]);
+  eq([s.status, s.ruleId], ["hold", "advisor-hold"]);
+  eq(/(You already hold 2 Flexi Cap funds \(.*% of the portfolio together\), which covers this category|This category is already covered: you hold 2 Flexi Cap funds, .*% of the portfolio together)\./.test(s.advisorText), true);
+  eq(/(The fund itself is doing well|Its own record is good|The fund has performed well): it has beaten its category average by 2\.0 percentage points a year over 3 years/.test(s.advisorText), true);
+  eq(s.reason.startsWith(`Set to Hold by the advisor. ${s.advisorText} On its own:`), true);
+});
+
+test("v2.6 R2: Hold on a weak fund never says it is doing well; one good number is named as the positive side", () => {
+  const weak = advisorCase(WEAK, "hold");
+  eq([/doing well|record is good|performed well|positive side|In its favour|A good point/.test(weak.advisorText), /Its record has been behind \(it has trailed its category average by 3\.0 percentage points a year over 3 years\)/.test(weak.advisorText)], [false, true]);
+  // Behind on returns but consistent (70%): only that good point is named.
+  const one = advisorCase({ r3y: 14.5, r5y: 13.5, r1y: 10, quartile3y: 2, rank3y: 12, consistency: 70, sharpe3y: 0.8, maxDrawdown3y: -20 }, "hold");
+  eq(/(On the positive side,|In its favour,|A good point:) it has stayed ahead of the category median in 70% of rolling 3-year periods\./.test(one.advisorText), true);
+  eq(/doing well|record is good|performed well/.test(one.advisorText), false);
+});
+
+test("v2.6 R3: Invest chosen by the advisor — its best points; a weak fund is never called strong", () => {
+  const good = advisorCase({}, "invest");
+  eq(/^(We recommend adding to|Fund 1 \(Direct\) is suitable for|We recommend Fund 1|New investment can go into)/.test(good.advisorText), true);
+  eq(/beaten its category average by 2\.0 percentage points a year over 3 years, it is 2\.0 percentage points a year ahead of its category over 5 years and it ranks 3 of 30 funds/.test(good.advisorText), true);
+  const weak = advisorCase(WEAK, "invest");
+  eq([weak.status, /strong|doing well|beaten/.test(weak.advisorText), /as part of your plan and will keep its record against its category under review/.test(weak.advisorText)], ["invest", false, true]);
+  // The report prints the advisor's reason for that fund.
+  const text = fundCommentary({ name: "Fund 1", returns: { r1y: 6 }, benchmarkReturns: { r1y: 12 }, benchmark: "NIFTY 500 TRI", call: { advisorText: weak.advisorText } }, "invest");
+  eq([text === weak.advisorText, /strong record/.test(text)], [true, false]);
+});
+
+test("v2.6 R4: Sell chosen by the advisor — a large holding that is behind; a good fund is said to have done well", () => {
+  const weak = advisorCase(WEAK, "sell");   // 30% of the portfolio, behind its category
+  eq(/At 30\.0% it is your largest holding; it has trailed its category average by 3\.0 percentage points a year over 3 years/.test(weak.advisorText), true);
+  const good = advisorCase({}, "sell", [strong(5, "Flexi Cap Fund", "100000.00")]);
+  eq(/you hold 1 other Flexi Cap fund, so this category stays covered/.test(good.advisorText), true);
+  eq(/The fund itself has done well — it has beaten its category average by 2\.0 percentage points a year over 3 years — so this is a portfolio decision, not a view on the fund\./.test(good.advisorText), true);
+  eq(/trailed|behind/.test(good.advisorText), false);
+});
+
+test("v2.6 R5: Partial sell chosen by the advisor — the amount, why, and why the rest stays", () => {
+  const s = advisorCase({}, "partial");
+  eq(/^We recommend selling part of Fund 1 \(Direct\): about ₹1,50,000, bringing it from 30\.0% to 15\.0% of your portfolio/.test(s.advisorText), true);
+  eq(/your largest holding/.test(s.advisorText) && /The rest stays invested, as the fund itself has done well: it has beaten its category average/.test(s.advisorText), true);
+});
+
+test("v2.6 R8: 1,600 advisor reasons with market-cap data — no mix, category or praise claim is ever wrong or contradicted", () => {
+  let seed = 20261206;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const mixOf = () => { const a = rnd(), b = rnd(), c = rnd(), t = a + b + c; return [Math.round((a / t) * 100), Math.round((b / t) * 100)].concat([0]).map((x, i, arr) => (i === 2 ? 100 - arr[0] - arr[1] : x)); };
+  const WEAK_WORDS = /trailed|behind|less return|fell more|in only \d+%|bottom quarter/;
+  const PRAISE = /doing well|record is good|performed well|done well/;
+  const TARGET = { large: 40, mid: 35, small: 25 };   // Moderate Growth (no profile)
+  const seen = { above: 0, close: 0, below: 0, category: 0, other: 0, praise: 0, largest: 0 };
+  for (let i = 0; i < 400; i++) {
+    const hybrid = rnd() < 0.2, sameCat = rnd() < 0.4;
+    const cat = hybrid ? "Aggressive Hybrid Fund" : "Flexi Cap Fund";
+    const st = { r3y: 10 + rnd() * 10, r5y: 9 + rnd() * 10, r1y: 4 + rnd() * 12, rank3y: 1 + Math.floor(rnd() * 30), consistency: 10 + rnd() * 85, sharpe3y: 0.3 + rnd(), maxDrawdown3y: -30 + rnd() * 20 };
+    st.quartile3y = Math.ceil(st.rank3y / 7.5);
+    const mine = mixOf();
+    const funds = [{ isin: "A", value: `${Math.round(100000 + rnd() * 300000)}.00`, scheme: recScheme(1, cat, hybrid ? { assetClass: "Hybrid" } : {}), stats: recStats(st) },
+      strong(2, "Large Cap Fund", "250000.00"), strong(3, "Mid Cap Fund", "200000.00"), strong(4, "Small Cap Fund", "150000.00"),
+      ...(sameCat ? [strong(5, cat, "120000.00", hybrid ? { assetClass: "Hybrid" } : {})] : [])];
+    const fundHoldings = { A: capMix("a", ...mine), S2: capMix("b", ...mixOf()), S3: capMix("c", ...mixOf()), S4: capMix("d", ...mixOf()), S5: capMix("e", ...mixOf()) };
+    const capOf = { large: mine[0], mid: mine[1], small: mine[2] };
+    for (const choice of ["invest", "hold", "sell", "partial"]) {
+      const s = recPortfolio(funds, { fundHoldings, overrides: { 0: choice } }).by(0), t = s.advisorText ?? "", label = `case ${i} ${choice}: ${t}`;
+      let m;
+      if ((m = /(Large|Mid|Small) caps are (?:already )?([\d.]+)% of your equity, (above|close to|below) the (\d+)%/.exec(t))) {
+        const seg = m[1].toLowerCase(), share = Number(m[2]), target = Number(m[4]);
+        eq(target, TARGET[seg], label);
+        eq(hybrid, false, `${label} (a hybrid fund given a mix reason)`);
+        eq(capOf[seg] > share, true, `${label} (the fund does not add to ${seg} caps)`);
+        seen[m[3] === "close to" ? "close" : m[3]]++;
+        if (m[3] === "above") eq(share > target + (choice === "hold" ? 0 : 3) - 1e-6, true, label);
+        if (m[3] === "close to") eq(share >= target - 3 - 0.05 && share <= target + 0.05, true, label);
+        if (m[3] === "below") eq(share < target - 3 + 0.05, true, label);
+      }
+      if ((m = /hold (\d+) (?:Flexi Cap|Aggressive Hybrid) funds/.exec(t))) { seen.category++; eq(Number(m[1]), 2, label); }
+      if ((m = /you hold (\d+) other/.exec(t))) { seen.other++; eq(Number(m[1]), 1, label); }
+      if (PRAISE.test(t)) seen.praise++;
+      if (/largest holding/.test(t)) seen.largest++;
+      if (/doing well|record is good|performed well/.test(t)) eq(st.r3y - 15 >= -0.1 && st.r5y - 14 >= -0.1, true, label);
+      if (choice === "invest") eq(WEAK_WORDS.test(t), false, label);
+      if (PRAISE.test(t)) eq(WEAK_WORDS.test(t), false, `${label} (praised and criticised together)`);
+      eq(/strong record|undefined|NaN|null/.test(t), false, label);
+    }
+  }
+  // Every kind of claim was actually made and checked in this run.
+  eq(Object.entries(seen).filter(([, n]) => n < 5).map(([k]) => k), [], JSON.stringify(seen));
+});
+
+test("v2.6 R7: the logic's own Invest and Hold carry client wording — best points, or what is good and what holds it back", () => {
+  const { by } = recPortfolio([strong(1, "Large Cap Fund", "300000.00"), mixed(2, "Value Fund", "250000.00", { r3y: 14.0, r5y: 14.6, consistency: 50, sharpe3y: 0.8, maxDrawdown3y: -20 }),
+    strong(3, "Flexi Cap Fund", "250000.00"), strong(4, "Focused Fund", "200000.00")]);
+  eq([by(0).status, by(0).advisorText, /beaten its category average by 2\.0 percentage points a year over 3 years/.test(by(0).clientText)], ["invest", null, true]);
+  eq(by(1).status, "hold");
+  eq(/(Its record is mixed|The picture is mixed|Its results are mixed): it is 0\.6 percentage points a year ahead of its category over 5 years, but it has trailed its category average by 1\.0 percentage points a year over 3 years\./.test(by(1).clientText), true);
+  eq(fundCommentary({ name: "Fund 2", call: { clientText: by(1).clientText } }, "hold"), by(1).clientText);
+});
+
+test("v2.6 R6: 1,200 advisor reasons — every number and claim in the text matches the fund's data", () => {
+  let seed = 20261205;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const near = (a, b) => Math.abs(a - b) < 0.051;
+  for (let i = 0; i < 300; i++) {
+    const rank = 1 + Math.floor(rnd() * 30);
+    const st = { r3y: 10 + rnd() * 10, r5y: 9 + rnd() * 10, r1y: 4 + rnd() * 12, rank3y: rank, quartile3y: Math.ceil(rank / 7.5), consistency: 10 + rnd() * 85,
+      sharpe3y: 0.3 + rnd(), maxDrawdown3y: -30 + rnd() * 20 };
+    for (const choice of ["invest", "hold", "sell", "partial"]) {
+      const s = advisorCase(st, choice), t = s.advisorText ?? "", label = `case ${i} ${choice}: ${t}`;
+      eq(t.length > 20, true, label);
+      let m;
+      if ((m = /beaten its category average by ([\d.]+)/.exec(t))) eq(st.r3y - 15 > 0 && near(st.r3y - 15, Number(m[1])), true, label);
+      if ((m = /trailed its category average by ([\d.]+)/.exec(t))) eq(15 - st.r3y > 0 && near(15 - st.r3y, Number(m[1])), true, label);
+      if ((m = /([\d.]+) percentage points a year ahead of its category over 5 years/.exec(t))) eq(near(st.r5y - 14, Number(m[1])), true, label);
+      if ((m = /([\d.]+) percentage points a year behind its category over 5 years/.exec(t))) eq(near(14 - st.r5y, Number(m[1])), true, label);
+      if ((m = /([\d.]+) percentage points ahead of its category over the last year/.exec(t))) eq(near(st.r1y - 10, Number(m[1])), true, label);
+      if ((m = /([\d.]+) percentage points behind its category over the last year/.exec(t))) eq(near(10 - st.r1y, Number(m[1])), true, label);
+      if ((m = /ranks (\d+) of 30 funds in its category over 3 years(, in the bottom quarter)?/.exec(t))) eq([Number(m[1]), m[2] ? 4 : 1], [st.rank3y, st.quartile3y], label);
+      if ((m = /in (only )?(\d+)% of rolling 3-year periods/.exec(t))) eq(Number(m[2]) === Math.round(st.consistency) && (m[1] ? st.consistency < 40 : st.consistency >= 65), true, label);
+      if ((m = /earned (more|less) return for the risk taken than its category \(Sharpe ([\d.]+) against 0\.80\)/.exec(t))) eq(m[1] === "more" ? st.sharpe3y > 0.8 : st.sharpe3y < 0.8, true, label);
+      if ((m = /fell (less|more) than its category in the worst fall of the last 3 years \(−([\d.]+)% against −20\.0%\)/.exec(t))) eq(m[1] === "less" ? st.maxDrawdown3y > -19.5 : st.maxDrawdown3y < -20.5, true, label);
+      if (/doing well|record is good|performed well/.test(t)) eq((t.match(/beaten|ahead of its category|ranks \d+ of 30 funds in its category over 3 years(?!, in)|stayed ahead of the category median in (?!only)|more return|fell less/g) ?? []).length >= 2, true, label);
+      eq(/strong record/.test(t), false, label);
+    }
+  }
+});
+
+test("v2.6 OV1: at most 3 overseas funds — the weakest of 4 exits and its money stays overseas; 3 are kept", () => {
+  const abroad = (code, value, r3y) => ({ isin: `O${code}`, value, scheme: recScheme(code, "FoF Overseas", { assetClass: "Other", schemeName: `Global Fund ${code}` }), stats: recStats({ r3y }) });
+  const { by, result } = recPortfolio([strong(1, "Large Cap Fund", "3000000.00"), strong(2, "Flexi Cap Fund", "3000000.00"), strong(3, "Mid Cap Fund", "2900000.00"),
+    abroad(4, "320000.00", 18), abroad(5, "320000.00", 17), abroad(6, "320000.00", 16), abroad(7, "320000.00", 12)]);   // ₹1.02Cr; 3.1% each, 12.5% together (inside the sell buffer)
+  const calls = [3, 4, 5, 6].map((i) => by(i));
+  const sold = calls.filter((c) => c.status === "sell" && !c.trim);
+  eq([sold.length, calls.filter((c) => c.status !== "sell").length], [1, 3]);
+  eq([/it holds 4 overseas funds where 3 are enough/.test(sold[0].reason), /Global Fund [4-6] \(Direct\)/.test(sold[0].move)], [true, true]);   // part stays overseas (up to the 10% limit)
+  eq(result.flags.some((f) => f.id === "overseas-count" && /You hold 4 overseas funds; 3 are enough/.test(f.text)), true);
+});
+
+test("v2.6 M1: Moderate model — gold doing well takes new money; the clean-up is staged; Portfolio gaps name where to add", () => {
+  // Gold ETF at or above its category over 3Y → Invest (within the 10% gold limit); a lagging one → Hold for its role.
+  const gold = (code, value, r3y, r1y) => ({ isin: `G${code}`, value, scheme: recScheme(code, "Gold ETF", { assetClass: "Other", plan: "ETF", schemeName: `Gold ETF ${code}` }), stats: recStats({ r3y, r1y }) });
+  const g = recPortfolio([strong(1, "Large Cap Fund", "500000.00"), strong(2, "Mid Cap Fund", "250000.00"), strong(3, "Small Cap Fund", "200000.00"), gold(4, "50000.00", 16, 10)]);
+  eq([g.by(3).status, g.by(3).ruleId], ["invest", "commodity-strong"]);
+  eq(recPortfolio([strong(1, "Large Cap Fund", "500000.00"), strong(2, "Mid Cap Fund", "250000.00"), strong(3, "Small Cap Fund", "200000.00"), gold(4, "50000.00", 14, 10)]).by(3).ruleId, "hold-commodity");
+  // Staged clean-up: 6 funds → at most 2 tidy-up exits this review; the smallest go first, the box says the rest follow.
+  const smallOnes = recPortfolio([strong(1, "Large Cap Fund", "880000.00"), mixed(2, "Value Fund", "10000.00"), mixed(3, "Contra Fund", "20000.00"),
+    mixed(4, "Focused Fund", "25000.00"), mixed(5, "Multi Cap Fund", "30000.00"), strong(6, "Mid Cap Fund", "35000.00")]);
+  eq(Object.values(smallOnes.result.suggestions).filter((x) => x.ruleId === "fit-small").map((x) => x.shortName).sort(), ["Fund 2 (Direct)", "Fund 3 (Direct)"]);
+  eq(smallOnes.result.flags.some((f) => f.id === "small" && /the others follow at the next review/.test(f.text)), true);
+  // Portfolio gaps: no debt and no hybrid → named against the Moderate model; equity above its range.
+  const gaps = g.result.flags.find((f) => f.id === "gaps");
+  eq([Boolean(gaps), gaps.items.some((i) => /^Debt: 0\.0% against 15% \(10–20%\) — below the model; new investments go to equity and hybrid funds, and your advisor will discuss this part with you$/.test(i)),
+    gaps.items.some((i) => /^Equity: 95\.0% against 70% \(65–75%\) — above the range/.test(i))], [true, true, true]);
+});
+
+test("v2.6 M2: equity and debt ranges guide new money only — never a sale; far outside, the gaps point says what to do", () => {
+  const debt = (code, value, cat) => ({ isin: `D${code}`, value, scheme: recScheme(code, cat, DEBT), stats: recStats({ ...DEBT_MEDIAN, r3y: 7.5, r5y: 7, quartile3y: 1 }), group: recGroup(DEBT_MEDIAN) });
+  // 50% in debt (range 10–20%): nothing is sold for that; the box suggests moving about ₹3 lakh over the coming reviews.
+  const { by, result } = recPortfolio([debt(1, "300000.00", "Liquid Fund"), debt(2, "200000.00", "Corporate Bond Fund"),
+    strong(3, "Large Cap Fund", "200000.00"), strong(4, "Mid Cap Fund", "150000.00"), strong(5, "Small Cap Fund", "100000.00"), strong(6, "Aggressive Hybrid Fund", "50000.00", { assetClass: "Hybrid" })]);
+  eq([by(0).status, by(1).status], ["hold", "hold"]);
+  const gaps = result.flags.find((f) => f.id === "gaps");
+  eq(gaps.items.some((i) => /^Debt: 50\.0% against 15% \(10–20%\) — above the range; new money goes to equity and hybrid funds; your advisor may suggest moving about ₹3,00,000 of debt to equity and hybrid funds over the coming reviews$/.test(i)), true);
+});
+
+test("v2.6 H1: small holdings — up to 20 funds a 3% or smaller holding is cleaned up; 3–5% keeps its call", () => {
+  const base = [strong(1, "Large Cap Fund", "300000.00"), strong(2, "Flexi Cap Fund", "250000.00"), strong(3, "Value Fund", "200000.00"),
+    strong(4, "Focused Fund", "170000.00")];
+  const { by, result } = recPortfolio([...base, strong(5, "Contra Fund", "25000.00"), mixed(6, "Large Cap Fund", "40000.00"), strong(7, "Multi Cap Fund", "15000.00")]);
+  eq([by(4).status, by(4).ruleId, by(6).status, by(6).ruleId], ["sell", "fit-small", "sell", "fit-small"]);   // 2.5% and 1.5%: cleaned up, even strong
+  eq(by(5).ruleId === "fit-small", false);   // 4%: above 3%, keeps its own call
+  const box = result.flags.find((f) => f.id === "small");
+  eq([/Holdings of 3% or less/.test(box.text), box.items.length, box.items.every((i) => / → /.test(i))], [true, 2, true]);
+});
+
+test("v2.6 H2: small holdings — with more than 20 funds, 5% or less is cleaned up unless the fund itself is Strong", () => {
+  const cats = ["Large Cap Fund", "Flexi Cap Fund", "Value Fund", "Focused Fund", "Contra Fund", "Multi Cap Fund", "Large & Mid Cap Fund", "Dividend Yield Fund",
+    "Mid Cap Fund", "Small Cap Fund", "ELSS (Tax Saver)", "Aggressive Hybrid Fund", "Balanced Advantage Fund", "Equity Savings Fund", "Multi Asset Allocation Fund",
+    "Children's Fund", "Retirement Fund", "Arbitrage Fund", "Liquid Fund", "Gilt Fund", "Short Duration Fund"];
+  // 21 funds in different categories: Fund 1 ₹10L, the others ₹4.8L (4.5% each); Fund 3 is Strong, Fund 2 is average.
+  const funds = cats.map((cat, i) => (i === 1 ? mixed(i + 1, cat, "480000.00") : strong(i + 1, cat, i === 0 ? "1000000.00" : "480000.00")));
+  const { by } = recPortfolio(funds);
+  eq([by(2).ruleId === "fit-small", by(2).status, by(1).status, by(1).ruleId], [false, "invest", "sell", "fit-small"]);
+  eq(/more than 20 funds held only a strong fund this small is kept/.test(by(1).reason), true);
+});
+
+test("v2.5 O1: the advisor's changes are fixed and the whole portfolio is decided again around them", () => {
+  const funds = () => [strong(1, "Flexi Cap Fund", "30000.00"), strong(2, "Large Cap Fund", "170000.00"), strong(3, "Value Fund", "170000.00"),
+    strong(4, "Focused Fund", "170000.00"), strong(5, "Large & Mid Cap Fund", "170000.00"), mixed(6, "Multi Cap Fund", "170000.00"), strong(7, "Contra Fund", "120000.00")];
+  const base = recPortfolio(funds());
+  eq(base.by(0).ruleId, "fit-small");
+  // Advisor keeps the small fund (Hold) and sells the Multi Cap fund instead.
+  const changed = recPortfolio(funds(), { overrides: { 0: "hold", 5: "sell" } });
+  eq([changed.by(0).status, changed.by(0).ruleId, changed.by(5).status, changed.by(5).ruleId], ["hold", "advisor-hold", "sell", "advisor-sell"]);
+  eq(changed.result.flags.some((f) => f.id === "small"), false);   // the box no longer lists the kept fund as a clean-up
+  const proceeds = changed.result.flags.find((f) => f.id === "proceeds");
+  eq(Boolean(proceeds) && /about ₹1,70,000/.test(proceeds.text), true);   // the Multi Cap sale is what is reinvested
+  eq(changed.by(0).fund.call, "invest");   // the fund's own call is unchanged by the advisor's action
+});
+
+test("v2.5 M1: two CAS of one client are combined into one portfolio — a folio in both is counted once", () => {
+  const statement = (asOf, pan, rows) => {
+    const p = createPortfolio("CAMS_KFINTECH", `${asOf}.pdf`);
+    p.source.statementAsOf = asOf;
+    p.investor.name = "Investor"; p.investor.pan = pan; p.investor.pans = [pan];
+    for (const [isin, folio, value] of rows) {
+      const hld = createHolding();
+      Object.assign(hld, { isin, folio, schemeName: `Fund ${isin}`, status: "active", pan });
+      hld.raw.marketValue = value; hld.marketValue = Number(value);
+      p.holdings.push(hld);
+    }
+    p.integrity.checks = [{ name: "TOTALS_RECONCILE", passed: true, detail: "ok" }];
+    return p;
+  };
+  const a = statement("2026-11-20", "ABCDE1234F", [["INF1", "11", "1000.00"], ["INF2", "22", "2000.00"]]);
+  const b = statement("2026-11-28", "ABCDE1234F", [["INF2", "22", "2100.00"], ["INF3", "33", "3000.00"]]);
+  const m = mergePortfolios([a, b]);
+  eq([m.portfolio.holdings.length, m.notes.length, m.differentInvestors], [3, 1, false]);
+  eq(m.portfolio.holdings.find((x) => x.isin === "INF2").raw.marketValue, "2100.00");   // from the later statement
+  eq([m.portfolio.source.statementAsOf, m.portfolio.source.statements.length, m.portfolio.integrity.checks.length], ["2026-11-28", 2, 1]);
+  eq(m.portfolio.printedTotals.totalMarketValue, null);   // a folio was dropped: no "matches the statement" claim
+  const other = mergePortfolios([a, statement("2026-11-28", "ZZZZZ9999Z", [["INF9", "99", "500.00"]])]);
+  eq([other.differentInvestors, other.portfolio.investor.pans.length], [true, 2]);
+  eq(mergePortfolios([a]).portfolio, a);   // one statement: unchanged
+});
+
+test("v2.5 F1: scan fixes — arbitrage gap, stale index funds, one fund counted once, overseas stays overseas", () => {
+  // Arbitrage: 0.5 pp behind on 3Y and 5Y is clearly behind (the 0.3 debt gap), not "in line" (the 1 pp equity gap).
+  eq(recGrade("Arbitrage Fund", { r3y: 14.5, r5y: 13.5, r1y: 9.5 }, { scheme: { assetClass: "Hybrid" } }).pillars.R.state, "-");
+  // An index fund with an old NAV is not judged on it.
+  eq(recGrade("Index Funds", { navDate: "2026-10-05" }, { scheme: { assetClass: "Other" } }).ruleId, "stale");
+  // Regular + Direct of one fund are one fund in the fund count.
+  const reg = recScheme(1, "Flexi Cap Fund", { plan: "Regular", schemeName: "Same Fund", amc: "AMC S" });
+  const dir = recScheme(2, "Flexi Cap Fund", { plan: "Direct", schemeName: "Same Fund", amc: "AMC S" });
+  const both = recPortfolio([{ isin: "R", value: "100000.00", scheme: reg, stats: recStats() }, { isin: "D", value: "100000.00", scheme: dir, stats: recStats() },
+    strong(3, "Large Cap Fund", "200000.00"), strong(4, "Value Fund", "200000.00")]);
+  eq(both.result.fit.funds, 3);
+  // An overseas index fund cleaned up goes to the overseas fund kept, not into Indian equity.
+  const fof = { isin: "O1", value: "1500000.00", scheme: recScheme(5, "FoF Overseas", { assetClass: "Other", schemeName: "Global Equity FoF" }) };
+  const nasdaq = { isin: "O2", value: "300000.00", scheme: recScheme(6, "Index Funds", { assetClass: "Other", schemeName: "Nasdaq 100 Index Fund" }), stats: recStats({ benchmark: bm(20, 18, 17, "NASDAQ 100", "NDX") }) };
+  const abroad = recPortfolio([strong(1, "Large Cap Fund", "6000000.00"), strong(2, "Flexi Cap Fund", "6000000.00"), strong(3, "Value Fund", "6000000.00"), fof, nasdaq]);
+  eq([abroad.by(4).ruleId, abroad.by(4).move], ["fit-small", "Global Equity FoF (Direct)"]);
+});
+
+test("v2.5 N1: short fund names for client wording", () => {
+  eq(shortFundName("Parag Parikh Flexi Cap Fund - Direct Plan - Growth", "Direct"), "Parag Parikh Flexi Cap (Direct)");
+  eq(shortFundName("HDFC Small Cap Fund", "Regular"), "HDFC Small Cap (Regular)");
+  eq(shortFundName("Motilal Oswal Gold and Silver Passive Fund of Fund", "Direct"), "Motilal Oswal Gold and Silver Passive FoF (Direct)");
+  eq(shortFundName("Nippon India ETF Nifty 50 BeES", "ETF"), "Nippon India ETF Nifty 50 BeES");
 });
 
 test("Detailed report: Portfolio Overlap — lower-triangle matrix (0–1), one entry per fund, stock-free funds left out, high pairs listed", () => {
@@ -1864,7 +2300,7 @@ test("Detailed report: the logic's basis reaches a row only when the advisor kep
   const calls = { [keys[0]]: { verdict: "sell", grade: "STRONG", stage: "portfolio" }, [keys[1]]: { verdict: "sell", grade: "WEAK", stage: "fund" } };
   const m = buildDetailedReport({ portfolio: p, fundData: SAMPLE_FUND_DATA, verdicts: { [keys[0]]: "sell", [keys[1]]: "hold" }, calls, suggestions: [{ id: "count", text: "x".repeat(20) }] });
   const rows = m.holdings.groups.flatMap((g) => g.rows);
-  eq([rows.find((r) => r.key === keys[0]).call, rows.find((r) => r.key === keys[1]).call], [{ grade: "STRONG", ruleId: null, stage: "portfolio", trim: null, move: null, moveSplit: null, fundWeightPct: null }, null]);
+  eq([rows.find((r) => r.key === keys[0]).call, rows.find((r) => r.key === keys[1]).call], [{ grade: "STRONG", ruleId: null, stage: "portfolio", trim: null, move: null, moveSplit: null, fundWeightPct: null, fund: null, action: null, reason: null, advisorText: null, clientText: null }, null]);
   eq(m.suggestions.length, 1);
 });
 

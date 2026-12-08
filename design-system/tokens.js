@@ -22,6 +22,6 @@ export const TONE = Object.freeze({
 });
 
 /** Verdict status colors (Project_Specification_TEMP.md §3.1). */
-export const STATUS = Object.freeze({ invest: TONE.positive, hold: TONE.info, sell: TONE.negative });
+export const STATUS = Object.freeze({ invest: TONE.positive, hold: TONE.info, sell: TONE.negative, partial: TONE.warning });   // partial: v2.6 Partial sell (amber, as in the report)
 
 export const accentAt = (index) => ACCENT_CYCLE[index % ACCENT_CYCLE.length];

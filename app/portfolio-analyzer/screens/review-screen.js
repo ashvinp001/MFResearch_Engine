@@ -15,7 +15,7 @@ import { accentAt } from "../../../design-system/tokens.js";
 import {
   DASH, asPrinted, titleCase, formatAmount, formatDate, formatInr, formatInrCompact, formatSignedAmount, formatSignedInr, formatSignedPct, initials,
 } from "../../shared/format.js";
-import { FLAG_LABEL, FORMAT_LABEL, statementProblems, verificationItems } from "../copy.js";
+import { FLAG_LABEL, sourceLabel, statementProblems, verificationItems } from "../copy.js";
 import { SALUTATIONS } from "../client-store.js";
 
 const TOP_HOLDINGS = 6;
@@ -106,7 +106,7 @@ export function heroBand(portfolio, summary, store, onChange) {
             Icon("calendar", { size: 16 }), `Data as on ${valuation?.asOf ? formatDate(valuation.asOf) : statementDate}`),
           h("span", { class: `site-chip ${verified ? "" : "app-chip-review"}` },
             Icon(verified ? "shield" : "alert", { size: 16 }), verified ? "Verified with the statement" : "Some figures need review"),
-          h("span", { class: "site-chip" }, Icon("file", { size: 16 }), FORMAT_LABEL[source.format]))
+          h("span", { class: "site-chip" }, Icon("file", { size: 16 }), sourceLabel(source)))
       ),
       h("div", { class: "app-dash-figures site-reveal", style: { "--i": 2 } },
         h("div", {},

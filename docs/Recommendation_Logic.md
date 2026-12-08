@@ -1,4 +1,117 @@
-# Prosperr — Invest / Hold / Sell Recommendation Logic · v2.3
+# Prosperr — Invest / Hold / Sell Recommendation Logic · v2.6
+
+> **v2.6 (04-Dec-2026, owner's decisions — final). Limits rebuilt; Partial sell button.**
+> - **Two stages.** Stage 1 judges the fund on its own (WEAK → Sell); Stage 2 applies the portfolio rules and only makes
+>   a call stricter (Invest → Hold → Partial sell → Sell).
+> - **No one-fund limit** (the 20% cap, its trim and `strong-large-share` are removed; config `investMaxWeightPct` gone).
+> - **Fund house at most 50%** (`flags.amcPct`), when the client holds 3 funds or more (counted before this review's
+>   sales; `amcLimit(list, config, held)`). Within 3% below → no new money; above 50% only the extra is sold (owner: no sell buffer for the fund house), weakest
+>   first, equity before debt, the last fund of its kind last and never below 5%; money to other fund houses.
+> - **The same 3% buffer on both sides of every limit** (`fit.investRoomPct` 3, `sellBufferPct` 3, capped at ₹5 lakh):
+>   Invest only with more than 3% of room; a partial sale only at 3% or more above, then back to the limit. In between,
+>   Invest → Hold; other calls stay.
+> - **A strong fund is held, not partly sold, for a limit** (owner: "Hold until the other category covers the gap";
+>   `fit.strongTolerancePp` 10): a STRONG fund over a limit (fund house, theme, gold, overseas, index funds, the mix)
+>   keeps its holding with no new money while new money goes elsewhere. Only when its group is more than 10 points above
+>   the limit is it cut, back to the limit. The weaker funds of the group are cut first.
+> - **No Mid / Small Cap fund caps — the mix is the limit** (`fit.capBaskets` now only large / mid / small). Measured on
+>   the stocks inside the equity funds (`capSplit`, PulseDB holdings):
+>
+>   | Mix | Large | Mid | Small |
+>   |---|---|---|---|
+>   | Conservative | 65 | 25 | 10 |
+>   | Balanced | 50 | 30 | 20 |
+>   | Moderate Growth (was Growth; default, `fit.defaultBasket`) | 40 | 35 | 25 |
+>   | Aggressive (new) | 25 | 35 | 40 |
+>
+>   No new money (`fit-mix-limit`) into an equity fund whose main segment is within 3 points of its share or above it,
+>   when the fund holds more of that segment than the portfolio does (a Flexi Cap fund that lowers a large-heavy
+>   portfolio's large share still takes money; hybrids are not held back). Mid or Small 3 points or more above its share →
+>   the funds mainly in that segment are partly sold, weakest first, back to the share (strong ones held up to +10);
+>   Large is never sold for the mix. Sale money never lifts a segment above its share (`routeMoney` room). Without
+>   stock-level holdings the rule is skipped. Aggressive = an Aggressive risk profile with a long-term horizon;
+>   Moderately Aggressive + long term = Moderate Growth; Moderate → Balanced; Conservative or a short / mid horizon → Conservative.
+> - **Every fund of a kind weak** (owner: this condition only — otherwise the usual caps; kinds debt, arbitrage, gold,
+>   silver — `kindOf`) → all sold (Stage 1), and the best fund of that category is named: `peerStats.categoryPicks`
+>   (peer_stats_api.py `category_picks`: top quarter on 3Y, then a 5-year record, then the highest 3Y + 5Y return). The
+>   money goes to it; the Suggestion Box says "All N debt funds you hold are weak … invest in X".
+> - **Small holdings, by the number of funds** (`fit.cleanupManyFunds` 20, `cleanupMaxPct` 5, `cleanupFewPct` 3): more
+>   than 20 funds → at or below 5% exits unless Strong; otherwise at or below 3% exits whatever its record. The box lists
+>   each with where its money goes (same-category Invest fund first).
+> - **Moderate model for every client (owner, 05-Dec-2026)** — `fit.model`: equity 70% (65–75), hybrid up to 10%, debt +
+>   arbitrage 15% (10–20), gold / silver up to 10%, overseas up to 10%; `capBasket` always Moderate Growth (the profile
+>   worked out from the client's own funds is no longer used). Sector / gold / overseas / hybrid caps 10% (`flags`).
+>   Equity and debt ranges guide new money only (never a sale); the report's "Portfolio gaps" point (Suggestion Box,
+>   `gaps`) shows each part against its target, with the amount to add and the fund for equity / hybrid / gold.
+> - **New money only into equity and hybrid** (and gold / silver doing well — `commodity-strong`: 3Y at or above the
+>   category median, 1Y within 1 pp — and index ETFs): a strong debt / arbitrage (`no-new-money-debt`) or overseas
+>   (`no-new-money-overseas`) fund is Hold. A debt sale's money stays in debt (the debt funds kept).
+> - **Softer mix Hold** (`fit.mixHoldAbovePp` 15): new money is held back only when the segment is more than 15 points
+>   above its share; a segment being sold down in this review takes no new money in it.
+> - **Ideal fund counts** (report-profile.js): 3–6 · 5–9 · 7–12 · 9–15 · 12–20 (never above 20).
+> - **Tidying staged over the quarterly reviews** (`fit.cleanupShareOfFunds` 1/3): clean-up exits (small holdings, fund
+>   count) at most a third of the funds per review, smallest first; a fund of 10%+ (`phaseMinPct`) exited for the count
+>   goes in two halves (`phaseLargeExits`, trim `count-phase`) — a big sale spread over two quarters; a smaller one exits
+>   in one go (5% and 10% measured: the same balance overall).
+> - **Equity and debt ranges guide, never sell** (owner asked to decide): selling equity would need new money in debt
+>   (not allowed), and moving debt into equity changes the client's risk. More than `modelFarPp` (10) outside the range,
+>   the gaps point says what to do over the coming reviews; a debt / overseas gap is never shown as "add ₹…". Measured on 2,000 real-fund portfolios: Sell 37% → 31% of
+>   funds (23% → 18% of value), Partial sell 3% → 6% (9% → 14% of value).
+> - **Overseas funds: at most 3** (`fit.overseasMaxFunds`), as index funds (2–3); the weakest extra exits and its money
+>   stays overseas. The 30% cap is unchanged.
+> - **Partial sell is a button** (Invest · Hold · Partial sell · Sell). The advisor can set the share of a fund to sell
+>   (default 50%; `autoRecommend partialSell`, rule `advisor-partial`); stored as "sell" with `trim` for the report.
+> - **Reasons written for the call** (`advisor-reasons.js`): a call the advisor chooses (Invest / Hold / Partial sell /
+>   Sell) gets a reason built from the fund's checked facts — Hold: why no more is needed, then good points (or the one
+>   good number, or "will be reviewed"); Invest: its best points and room in its segment; Sell: largest holding, behind
+>   its category / benchmark, segment above the mix, category covered by other funds (a good fund is said to be good);
+>   Partial: the amount and why the rest stays. The logic's own plain Invest / Hold get the same client wording
+>   (`clientText`; Hold of an average fund: "its record is mixed: … but …"). Calls from a portfolio rule keep their own
+>   reason. Screen ("Why" popup) and report print the same text; 1,200 random cases test every number against the data.
+> - Not changed (owner): ELSS and gold / silver / commodity grading; one fund, one call; Regular judged on Direct.
+> - Two overviews: for clients `docs/Recommendation_Logic_Overview.html` → `Recommendation-Logic-Overview.pdf` (no internal
+>   details); for the team `docs/Recommendation_Logic_Internal.html` → `Recommendation-Logic-Internal.pdf` (every rule).
+
+> **v2.5 (30-Nov-2026, owner's decisions). One fund, one call; margins on every limit; one result everywhere.**
+> - **Fund call** (`fund-grading.js fundCallOf`): the fund on its own record — STRONG → Invest (an ELSS, or 1Y more than
+>   5 pp behind its category → Hold), MIXED / HOLD → Hold, WEAK → Sell, REVIEW → advisor. It never reads the client's
+>   portfolio, so the same fund gets the same fund call in every report. A young fund's call comes from its last year at
+>   any share; at 8% or more of the portfolio the *action* stays the advisor's (v2.3).
+> - **Regular judged on Direct** (`fund-names.js directTwins`): a Regular plan is graded on its Direct plan's statistics
+>   (same portfolio, before distribution costs), so both plans get one call. Measured on 29-Nov-2026: 212 of 1,783
+>   funds had a different call for their two plans before this change.
+> - **Portfolio action** (Stage 2, unchanged rules) comes after; a portfolio clean-up takes priority over the fund call.
+>   Each suggestion carries `fund` (the fund call) and `action` (`invest` / `hold` / `full-exit` / `partial-exit`).
+> - **Margins** (config `fit.investRoomPct` 2, `sellBufferPct` 3, `sellBufferMaxRupees` ₹5,00,000): Invest only with at
+>   least 2 pp of room below every limit that applies (one fund 20% → Invest only to 18%; fund house, category, theme,
+>   gold / silver, overseas, index-fund group). A partial sale only at limit + the sell margin or more, then down to
+>   the limit; the sell margin is min(3%, ₹5 lakh / portfolio value). Inside the margins: Hold, no new money.
+> - **The advisor's changes** (`autoRecommend overrides`): fixed, and the whole portfolio is decided again around them
+>   (a fund set to Sell exits first; Hold / Invest are never cut). Every call the advisor did not change follows that
+>   result, so the screen, the Suggestion Box, where the money goes, the PDF and the assistant always agree.
+> - **Suggestion Box** points are `{ group: action | balance | info, title, text, items? }`; short fund names
+>   ("HDFC Small Cap (Regular)") in every reason. The PDF shows full exits (red) and partial exits (yellow) apart.
+> - **Several CAS of one client** (01-Dec-2026, `cas/merge-portfolios.js`): the upload takes more than one statement;
+>   they are combined into one portfolio before anything is decided (the same ISIN + folio printed twice is counted once,
+>   from the later statement; statements with no PAN in common are combined only when the advisor confirms). Every limit
+>   then sees the client's whole portfolio, so two CAS can no longer give two different answers.
+> - **Scan fixes (01-Dec-2026):** arbitrage judged with the 0.3 pp debt gap; index funds / ETFs with a NAV over 7 days old
+>   → REVIEW; a fund is counted once (all folios and both plans) in the fund count, the report's "Holds N funds" and
+>   diversification; overseas money stays overseas (into an overseas FoF or an Invest overseas fund, never a Hold one);
+>   "no new money" reasons rewritten from the final result; debt duplicates use a 0.15 pp gap (`duplicateGapDebtPp`).
+>   The report prints the logic version and the fund-data date.
+> - Not changed (owner): ELSS and gold / silver / commodity rules.
+>
+> A plain-language overview of the whole logic: `docs/Recommendation_Logic_Overview.html` (printed as
+> `Recommendation-Logic-Overview.pdf`).
+
+> **v2.4 (25-Nov-2026, owner's decision). No Invest call for an ELSS fund.** New money in an ELSS is locked for 3 years,
+> so a STRONG ELSS is **HOLD** ("Strong, but an ELSS (tax-saver) fund: no new money is recommended here, as it would be
+> locked for 3 years"; rule `elss-no-new-money`) and never takes new money or a sale's proceeds. Everything else about
+> ELSS is unchanged: it is graded like any diversified equity fund; WEAK → SELL, held while units are in the 3-year
+> lock-in (`elss-locked`), REVIEW when the CAS has no transactions (`elss-lock-unknown`); the strong ELSS still leads its
+> category, so a weaker duplicate ELSS behind it exits as before (its money goes to an INVEST fund, never to the ELSS).
+>
 
 > **v2.3 (04-Nov-2026, owner's decision). Small funds whose rating is pending are decided on their last year.** A fund
 > with under 3 years of NAVs (REVIEW "young", or held while recovering) that is **below 8% of the portfolio** (all its
@@ -414,7 +527,7 @@ split, folios and plans.
 
 | Situation | Pre-selected |
 |---|---|
-| STRONG, first in its exposure, no limit stops it | **INVEST** |
+| STRONG, first in its exposure, no limit stops it | **INVEST** (an ELSS: **HOLD**, v2.4) |
 | STRONG, behind an INVEST fund, or stopped by a limit | **HOLD** |
 | MIXED or a HOLD type (§4.6), not sold in §5.2–§5.3 | **HOLD** |
 | WEAK, or sold in §5.2 / §5.3 | **SELL** (ELSS with locked units: **HOLD**) |

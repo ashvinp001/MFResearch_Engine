@@ -45,6 +45,8 @@
 .dr-intro strong.up { color: var(--gpos); }
 .dr-intro strong.info { color: var(--blue); }
 .dr-intro strong.down { color: var(--red); }
+.dr-intro strong.warn { color: var(--amber); }
+.dr-logic-stamp { color: var(--text-muted); font-style: italic; }
 .dr-muted { color: var(--grey); }
 .dr-pending { margin: 4px 0; font-size: 10px; font-style: italic; color: var(--text-muted); }
 .dr-note { margin: 10px 0 0; font-size: 8.5px; color: var(--grey); line-height: 1.5; }
@@ -129,6 +131,8 @@
 .dr-badge.is-invest { background: var(--gpos); }
 .dr-badge.is-hold { background: var(--blue); }
 .dr-badge.is-sell { background: var(--red); }
+/* v2.5: a partial sale (the fund stays; only the part above a limit is sold) */
+.dr-badge.is-partial { background: var(--amber); letter-spacing: 0.04em; padding: 2px 6px; }
 
 /* Section 02 */
 .dr-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 16px; }
@@ -293,10 +297,48 @@
 .dr-change-list li:last-child { border-bottom: none; }
 .dr-change-list li strong { color: var(--text-primary); font-weight: 600; }
 .dr-change-list li span { flex: none; font-variant-numeric: tabular-nums; }
-.dr-suggest { margin-top: 12px; padding: 11px 16px 12px; border: 1px solid var(--surface-tint-navy); border-left: 4px solid var(--navy); border-radius: 8px; background: var(--surface-tint-navy); }
-.dr-suggest-title { font-family: var(--font-display); font-weight: 700; font-size: 10px; letter-spacing: 0.1em; color: var(--navy); }
-.dr-suggest ul { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 4px; }
-.dr-suggest li { font-size: 9.8px; line-height: 1.5; color: var(--text-secondary); }
+
+/* v2.5 Recommended exits & partial exits: full (red) and partial (yellow) in one block */
+.dr-exits { flex: none; margin-top: 12px; border: 1px solid var(--rule); border-radius: 9px; overflow: hidden; }   /* flex: none — never squeezed to fit a page: it moves on whole */
+.dr-exits-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 14px; background: var(--navy); color: var(--text-on-primary); }
+.dr-exits-title { font-family: var(--font-display); font-weight: 800; font-size: 10.5px; letter-spacing: 0.1em; }
+.dr-exits-keys { display: flex; gap: 12px; font-size: 8.6px; }
+.dr-exits-keys span { display: inline-flex; align-items: center; gap: 5px; }
+.dr-exits-keys i { width: 9px; height: 9px; border-radius: 2px; }
+.dr-exits-keys .is-full i { background: var(--red); }
+.dr-exits-keys .is-partial i { background: var(--amber); }
+.dr-exits-group { padding: 8px 14px 6px; border-left: 4px solid; }
+.dr-exits-group.is-full { border-left-color: var(--red); background: var(--surface-tint-red); }
+.dr-exits-group.is-partial { border-left-color: var(--amber); background: var(--surface-tint-amber); }
+.dr-exits-group + .dr-exits-group { border-top: 1px solid var(--rule); }
+.dr-exits-sub { font-family: var(--font-display); font-size: 9.6px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; }
+.is-full .dr-exits-sub { color: var(--red); }
+.is-partial .dr-exits-sub { color: var(--amber); }
+.dr-exits-table { width: 100%; border-collapse: collapse; margin-top: 4px; font-size: 9.6px; }
+.dr-exits-table th { font-family: var(--font-display); font-size: 7.8px; font-weight: 700; letter-spacing: 0.08em; color: var(--text-muted); text-align: left; padding: 3px 6px 3px 0; }
+.dr-exits-table td { padding: 4px 6px 4px 0; border-top: 1px dashed var(--rule); vertical-align: top; color: var(--text-secondary); }
+.dr-exits-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dr-exits-table td strong { color: var(--text-primary); font-weight: 700; }
+.dr-exits-table td.strong { color: var(--text-primary); font-weight: 700; }
+.dr-exits-why { font-size: 8.8px; color: var(--text-muted); margin-top: 1px; }
+.dr-exits-total { margin: 0; padding: 8px 14px 9px; font-size: 9.6px; line-height: 1.5; color: var(--text-secondary); background: var(--surface-alt, #f4f7fc); }
+.dr-exits-total strong { color: var(--text-primary); }
+
+/* v2.5 Suggestion Box: a panel that stands out — header band, then one card per group */
+.dr-sbox-head { display: flex; gap: 10px; align-items: center; margin-top: 14px; padding: 10px 14px; border-radius: 9px 9px 0 0; background: var(--amber); color: var(--text-on-primary); }
+.dr-sbox-icon { width: 22px; height: 22px; flex: none; display: grid; place-content: center; border-radius: 50%; background: var(--text-on-primary); color: var(--amber); font-size: 12px; font-weight: 800; }
+.dr-sbox-title { font-family: var(--font-display); font-size: 12px; font-weight: 800; letter-spacing: 0.12em; }
+.dr-sbox-sub { font-size: 9.2px; opacity: 0.95; }
+.dr-sbox { padding: 9px 14px 10px; border: 1px solid var(--amber); border-top: none; background: var(--surface-tint-amber); }
+.dr-sbox:last-of-type { border-radius: 0 0 9px 9px; }
+.dr-sbox.is-balance { background: var(--surface-tint-navy); }
+.dr-sbox.is-info { background: var(--surface, #fff); }
+.dr-sbox-group { display: flex; align-items: center; gap: 7px; font-family: var(--font-display); font-size: 9.2px; font-weight: 800; letter-spacing: 0.1em; color: var(--navy); }
+.dr-sbox-num { width: 15px; height: 15px; display: grid; place-content: center; border-radius: 50%; background: var(--navy); color: var(--text-on-primary); font-size: 8.5px; }
+.dr-sbox-list { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 6px; }
+.dr-sbox-list > li { font-size: 10px; line-height: 1.55; color: var(--text-secondary); }
+.dr-sbox-item-title { display: block; font-family: var(--font-display); font-size: 10.2px; color: var(--text-primary); }
+.dr-sbox-items { margin: 3px 0 0; padding-left: 14px; display: grid; gap: 1px; font-size: 9.6px; }
 
 /* Section 05 */
 .dr-vsum { margin-top: 14px; }
@@ -315,16 +357,19 @@
 .dr-vsum-count { font-size: 10.5px; color: var(--text-secondary); margin-top: 1px; }
 .dr-vsum-value { font-family: var(--font-display); font-size: 19px; font-weight: 800; color: var(--text-primary); margin-top: 6px; }
 .dr-vsum-share { font-size: 9.5px; color: var(--text-muted); margin-top: 1px; }
+.dr-vsum-note { font-size: 9px; font-weight: 700; color: var(--amber); margin-top: 3px; }
 .dr-verdict { display: grid; grid-template-columns: 70px 1fr; gap: 8px; margin-top: 10px; padding: 11px 14px 11px 10px; border: 1px solid var(--rule); border-left: 4px solid var(--grey); border-radius: 7px; }
 .dr-verdict.is-invest { border-left-color: var(--gpos); }
 .dr-verdict.is-hold { border-left-color: var(--blue); }
 .dr-verdict.is-sell { border-left-color: var(--red); }
+.dr-verdict.is-partial { border-left-color: var(--amber); }
 .dr-verdict-badge { text-align: center; padding-top: 2px; }
 .dr-verdict-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
 .dr-verdict-head strong { font-family: var(--font-display); font-size: 11.5px; color: var(--navy); }
 .dr-verdict-head span { font-family: var(--font-display); font-size: 9.2px; font-weight: 600; white-space: nowrap; color: var(--text-muted); }
 .dr-verdict-head span.up { color: var(--gpos); }
 .dr-verdict-head span.down { color: var(--red); }
+.dr-verdict-head span.dr-fund-call { padding: 1px 7px; border-radius: 8px; background: var(--surface-tint-navy); color: var(--navy); font-size: 8.4px; }
 .dr-verdict p { margin: 3px 0 0; font-size: 9.8px; line-height: 1.55; color: var(--text-secondary); }
 
 /* The Way Forward */

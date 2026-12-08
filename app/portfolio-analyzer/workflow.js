@@ -19,8 +19,8 @@
 
 import * as pdfjs from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.0.379/pdf.min.mjs";
 import {
-  analyzeCasPdf, probePdf, allocatePortfolio, buildDetailedReport, buildFundData, buildSnapshot, CAS_ERROR, fundInfo, holdingGain, summarizePortfolio, summarizeRecommendations,
-  autoRecommend, buildReportProfile, revalueAtLatestNav, returnNotes, buildAllocation, withAllocation,
+  analyzeCasPdf, probePdf, mergePortfolios, allocatePortfolio, buildDetailedReport, buildFundData, buildSnapshot, CAS_ERROR, fundInfo, holdingGain, summarizePortfolio, summarizeRecommendations,
+  autoRecommend, buildReportProfile, revalueAtLatestNav, returnNotes, buildAllocation, withAllocation, directTwins,
 } from "../../calculation-engine/index.js";
 import { loadBenchmarkHistories, loadFundHoldings, loadNavHistories, loadPeerStats, loadValuationData } from "../shared/market-data.js";
 import { searchSchemes } from "../shared/scheme-search.js";
@@ -102,7 +102,15 @@ export function mountPortfolioAnalyzer(container) {
     primary: { label: "Continue to the review", icon: "arrowRight" },
     secondary: { label: "Choose another file", icon: "upload" },
   });
-  container.replaceChildren(view, reportDialog.element, issuesDialog.element);
+  // Several statements of different investors (no PAN in common): combined only when the advisor confirms.
+  const investorsDialog = AlertDialog({
+    tone: "warning",
+    eyebrow: "Several statements",
+    note: "Combine them only for a joint or family review: the recommendation treats them as one portfolio.",
+    primary: { label: "Combine them", icon: "check" },
+    secondary: { label: "Go back" },
+  });
+  container.replaceChildren(view, reportDialog.element, issuesDialog.element, investorsDialog.element);
 
   const actionBar = ActionBar();
   let session = null; // { portfolio, summary, store }
@@ -143,11 +151,11 @@ export function mountPortfolioAnalyzer(container) {
         return probePdf({ data: await file.arrayBuffer(), pdfjs });
       },
       // Read the statement first (password already entered); only then ask which report to build.
-      async onAnalyze({ file, password }) {
+      async onAnalyze({ files }) {
         if (analyzing) return; // one run at a time: a second click never starts a duplicate
         analyzing = true;
         try {
-          await analyze(screen, file, password);
+          await analyze(screen, files);
         } finally {
           analyzing = false;
         }
@@ -157,26 +165,47 @@ export function mountPortfolioAnalyzer(container) {
     window.scrollTo(0, 0);
   }
 
-  /** Read → check → latest NAV → (fund data loading in the background) → choose report → open it. */
-  async function analyze(screen, file, password) {
+  /**
+   * Read every statement → combine them into one portfolio (one client, several CAS) → check → latest NAV → (fund data
+   * loading in the background) → choose report → open it. The logic then runs once, on the whole portfolio.
+   */
+  async function analyze(screen, files) {
     screen.setBusy(true);
-    screen.setStatus("Reading the statement…", "info");
-    let portfolio;
-    try {
-      // The AMFI list names a holding whose ISIN was read but whose scheme name the statement layout hid (never guessed:
-      // exact ISIN only). Without the list the statement is read as before.
-      const market = await loadValuationData().catch(() => null);
-      portfolio = await analyzeCasPdf({ data: await file.arrayBuffer(), password, fileName: file.name, pdfjs, nameByIsin: amfiNameByIsin(market) });
-    } catch (error) {
-      handleError(screen, error);
-      screen.setBusy(false);
-      return;
+    screen.setStatus(files.length > 1 ? `Reading ${files.length} statements…` : "Reading the statement…", "info");
+    const read = [];
+    // The AMFI list names a holding whose ISIN was read but whose scheme name the statement layout hid (never guessed:
+    // exact ISIN only). Without the list the statement is read as before.
+    const market = await loadValuationData().catch(() => null);
+    for (const [index, { file, password }] of files.entries()) {
+      try {
+        if (files.length > 1) screen.setStatus(`Reading statement ${index + 1} of ${files.length}…`, "info");
+        read.push(await analyzeCasPdf({ data: await file.arrayBuffer(), password, fileName: file.name, pdfjs, nameByIsin: amfiNameByIsin(market) }));
+      } catch (error) {
+        handleError(screen, error, files.length > 1 ? index : null);
+        screen.setBusy(false);
+        return;
+      }
     }
     screen.setBusy(false);
+    const merged = mergePortfolios(read);
+    let portfolio = merged.portfolio;
+
+    // Statements of different investors (no PAN in common) are combined only when the advisor confirms it.
+    if (merged.differentInvestors) {
+      const choice = await investorsDialog.open({
+        title: "These statements are for different investors",
+        text: "They have no PAN in common.",
+        items: merged.investors.map((x, i) => `Statement ${i + 1}: ${x.name ?? "name not printed"}${x.pans.length ? ` · PAN ${x.pans.map((pan) => `${pan.slice(0, 2)}•••••${pan.slice(-3)}`).join(", ")}` : ""}`),
+      });
+      if (choice !== "primary") {
+        screen.setStatus("Not combined. Remove a statement, or press Analyse to combine them.", "negative");
+        return;
+      }
+    }
 
     // Anything that does not add up is explained BEFORE the advisor continues.
     if (portfolio.integrity.status !== "ok") {
-      const problems = statementProblems(portfolio);
+      const problems = [...statementProblems(portfolio), ...merged.notes];
       const choice = await issuesDialog.open({
         title: `${problems.length} thing${problems.length > 1 ? "s" : ""} in this statement need${problems.length > 1 ? "" : "s"} checking`,
         text: "Every figure is shown exactly as printed, but the checks below did not add up. Compare them with the client's PDF before sharing any report.",
@@ -195,7 +224,9 @@ export function mountPortfolioAnalyzer(container) {
 
     // Returns, risk and holdings start loading NOW, while the advisor picks the report.
     const fundDataReady = fundDataFor(portfolio).catch(() => null);
-    screen.setStatus("Statement read successfully. Choose the report to prepare.", "info");
+    screen.setStatus(read.length > 1
+      ? `${read.length} statements combined into one portfolio of ${portfolio.holdings.filter((h) => h.status === "active").length} holdings${merged.notes.length ? ` (${merged.notes.length} folio${merged.notes.length > 1 ? "s" : ""} printed in two statements counted once)` : ""}. Choose the report to prepare.`
+      : "Statement read successfully. Choose the report to prepare.", "info");
     const report = await reportDialog.choose();
     if (!report) {
       screen.setBusy(false);
@@ -208,18 +239,20 @@ export function mountPortfolioAnalyzer(container) {
     else await openPortfolio(portfolio, 1, { fundData });
   }
 
-  function handleError(screen, error) {
+  /** index: which statement failed when several were added (null for one). */
+  function handleError(screen, error, index = null) {
+    const which = index === null ? "" : `Statement ${index + 1}: `;
     if (error?.code === CAS_ERROR.PASSWORD_REQUIRED || error?.code === CAS_ERROR.PASSWORD_INCORRECT) {
-      screen.showPasswordField();
-      screen.setStatus(error.message, error.code === CAS_ERROR.PASSWORD_INCORRECT ? "negative" : "info");
+      screen.showPasswordField(index ?? 0);
+      screen.setStatus(`${which}${error.message}`, error.code === CAS_ERROR.PASSWORD_INCORRECT ? "negative" : "info");
       return;
     }
     if (error?.code) {
-      screen.setStatus(error.message, "negative");
+      screen.setStatus(`${which}${error.message}`, "negative");
       return;
     }
     console.error(error);
-    screen.setStatus("Something went wrong while reading this statement. Please try again, or try a different CAS file.", "negative");
+    screen.setStatus(`${which}Something went wrong while reading this statement. Please try again, or try a different CAS file.`, "negative");
   }
 
   /**
@@ -278,18 +311,20 @@ export function mountPortfolioAnalyzer(container) {
       if (scheme) schemes[holding.isin] = scheme;
     }
     const codes = Object.values(schemes).map((scheme) => scheme.schemeCode);
+    // v2.5: a Regular plan is judged on its Direct plan (one fund, one call), so the Direct plan's statistics come too.
+    const twins = directTwins(schemes, market.schemes);
     // NAV history (returns / risk), holdings (Portfolio Allocation, PulseDB) and peer statistics
     // (automatic Invest / Hold / Sell) are requested together.
     const [navs, holdings, peerStats] = await Promise.all([
       loadNavHistories(codes),
       loadFundHoldings(portfolio.holdings.filter((h) => h.status === "active").map((h) => h.isin).filter(Boolean)),
-      loadPeerStats(codes),
+      loadPeerStats([...codes, ...Object.values(twins).map((scheme) => scheme.schemeCode)]),
     ]);
     if (navs.error) return null;
     const { benchmarks, market: marketIndex } = await benchmarksFor(Object.values(schemes).map((s) => s.schemeCode), peerStats);
     const fundData = buildFundData({ portfolio, schemeMap: market.schemeMap, histories: navs.histories, benchmarks, market: marketIndex });
     const withHoldings = holdings ? withAllocation(fundData, buildAllocation({ portfolio, fundHoldings: holdings })) : fundData;
-    return { ...withHoldings, autoInputs: { schemes, peerStats, fundHoldings: holdings } };
+    return { ...withHoldings, autoInputs: { schemes, peerStats, fundHoldings: holdings, twins } };
   }
 
   /**
@@ -385,13 +420,52 @@ export function mountPortfolioAnalyzer(container) {
    * any fund. A REVIEW fund is not pre-selected. Without peer statistics nothing is pre-selected by the logic.
    */
   function applySuggestedVerdicts({ portfolio, fundData, store }) {
-    const auto = fundData?.autoInputs ? autoRecommend({ portfolio, ...fundData.autoInputs, profile: buildReportProfile(portfolio, fundData) }) : null;
-    const suggestions = auto?.suggestions ?? {};
-    store.state.suggestions = suggestions;
-    store.state.autoLogic = auto ? { version: auto.version, asOf: auto.asOf, flags: auto.flags } : null;
-    for (const [key, suggestion] of Object.entries(suggestions)) {
-      if (suggestion.verdict) store.state.verdicts[key] ??= suggestion.verdict;
+    store.state.partialSell ??= {};   // v2.6: { [holdingKey]: % of the fund } for the advisor's Partial sell
+    const run = (overrides) => (fundData?.autoInputs ? autoRecommend({ portfolio, ...fundData.autoInputs, profile: buildReportProfile(portfolio, fundData), overrides, partialSell: store.state.partialSell }) : null);
+    // v2.6: the screen's four calls. "partial" is a Sell of part of the fund — stored as "sell" for the report, which
+    // reads the amount from the suggestion.
+    const choiceOf = (s) => (s?.verdict === "sell" && s.trim ? "partial" : s?.verdict ?? null);
+    const verdictOf = (choice) => (choice === "partial" ? "sell" : choice);
+    // The logic's own calls, before any change by the advisor ("logic suggests …" on the screen).
+    const original = run({});
+    store.state.original = original?.suggestions ?? {};
+    store.state.changed ??= {};   // { [holdingKey]: "invest"|"hold"|"partial"|"sell" } — the calls the advisor changed
+    /**
+     * One final result for everything the client sees: the screen, the Suggestion Box, the PDF and the assistant.
+     * The advisor's changes are fixed and the whole portfolio is decided again around them; every call the advisor did
+     * not change follows that result, so a limit or a sale elsewhere is never out of step with the calls shown.
+     */
+    const recompute = () => {
+      const auto = Object.keys(store.state.changed).length ? run(store.state.changed) : original;
+      store.state.suggestions = auto?.suggestions ?? {};
+      store.state.autoLogic = auto ? { version: auto.version, asOf: auto.asOf, flags: auto.flags } : null;
+      for (const [key, suggestion] of Object.entries(store.state.suggestions)) {
+        if (key in store.state.changed) store.state.verdicts[key] = verdictOf(store.state.changed[key]);
+        else if (suggestion.verdict) store.state.verdicts[key] = suggestion.verdict;
+      }
+    };
+    /** The advisor sets a fund's call (null = back to the logic's own call). */
+    store.choose = (key, choice) => {
+      const logic = choiceOf(store.state.original[key]);
+      if (choice && choice !== logic) store.state.changed[key] = choice;
+      else delete store.state.changed[key];
+      if (!choice && !logic) delete store.state.verdicts[key];
+      else store.state.verdicts[key] = verdictOf(choice ?? logic);
+      if (store.state.suggestions[key] || store.state.original[key]) recompute();
+    };
+    /** The share of a fund (%) the advisor's Partial sell sells; the portfolio is decided again. */
+    store.setPartialSell = (key, pct) => {
+      store.state.partialSell[key] = pct;
+      if (store.state.changed[key] === "partial") recompute();
+    };
+    /** What the screen's buttons show for a fund: the advisor's change, else the current result's call. */
+    store.choiceOf = (key) => store.state.changed[key] ?? choiceOf(store.state.suggestions?.[key]) ?? store.state.verdicts[key] ?? null;
+    store.logicChoiceOf = (key) => choiceOf(store.state.original[key]);
+    // Calls the advisor set before (e.g. on the One-Pager switch) stay; anything without a logic call is their own choice.
+    for (const [key, verdict] of Object.entries(store.state.verdicts)) {
+      if (verdict && verdict !== (store.state.original[key]?.verdict ?? null)) store.state.changed[key] ??= verdict;
     }
+    recompute();
   }
 
   function goTo(step) {
@@ -419,7 +493,7 @@ export function mountPortfolioAnalyzer(container) {
       if (included) loadRecommendedFundData(activePlans(store.state.recommended).flatMap(({ plan }) => plan.rows));
       finalScreen = createFinalScreen({
         model: buildDetailedReport({ portfolio, fundData: session.fundData, verdicts: store.state.verdicts, allocations: included ? allocations : null,
-          suggestions: store.state.autoLogic?.flags ?? [], calls: store.state.suggestions ?? {},
+          suggestions: store.state.autoLogic?.flags ?? [], calls: store.state.suggestions ?? {}, logic: store.state.autoLogic,
           fundHoldings: session.fundData?.autoInputs?.fundHoldings ?? null }),
         notes: returnNotes(portfolio, session.fundData),
         portfolio,

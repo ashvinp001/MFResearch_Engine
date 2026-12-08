@@ -19,6 +19,7 @@ const yearsParam = (years) => (Number.isInteger(years) && years >= 1 && years <=
 
 async function fetchJson(url) {
   const response = await fetch(url, { cache: "no-store" });
+  if (response.status === 401) { location.replace("/"); await new Promise(() => {}); }
   if (!response.ok) throw new Error(`${url} → HTTP ${response.status}`);
   return response.json();
 }
@@ -74,11 +75,12 @@ export async function loadPeerStats(codes) {
   const unique = [...new Set(codes)].filter((code) => Number.isInteger(code) && code > 0).sort((a, b) => a - b);
   if (!unique.length) return null;
   try {
+    const chunks = [];
+    for (let i = 0; i < unique.length; i += 80) chunks.push(unique.slice(i, i + 80));
+    const bodies = await Promise.all(chunks.map((chunk) => fetchJson(`/api/peer-stats?codes=${chunk.join(",")}`)));
     let out = null;
-    for (let i = 0; i < unique.length; i += 80) {
-      const body = await fetchJson(`/api/peer-stats?codes=${unique.slice(i, i + 80).join(",")}`);
-      out = out ? { ...out, funds: { ...out.funds, ...body.funds }, groups: { ...out.groups, ...body.groups } } : body;
-    }
+    for (const body of bodies)
+      out = out ? { ...out, funds: { ...out.funds, ...body.funds }, groups: { ...out.groups, ...body.groups }, categoryPicks: { ...out.categoryPicks, ...body.categoryPicks } } : body;
     return out?.asOf ? out : null;
   } catch {
     return null;
@@ -93,11 +95,11 @@ export async function loadFundMetadata(codes) {
   const unique = [...new Set(codes)].filter((code) => Number.isInteger(code) && code > 0).sort((a, b) => a - b);
   if (!unique.length) return null;
   try {
+    const chunks = [];
+    for (let i = 0; i < unique.length; i += 400) chunks.push(unique.slice(i, i + 400));
+    const bodies = await Promise.all(chunks.map((chunk) => fetchJson(`/api/fund-metadata?codes=${chunk.join(",")}`)));
     let out = null;
-    for (let i = 0; i < unique.length; i += 400) {
-      const body = await fetchJson(`/api/fund-metadata?codes=${unique.slice(i, i + 400).join(",")}`);
-      out = out ? { ...out, funds: { ...out.funds, ...body.funds } } : body;
-    }
+    for (const body of bodies) out = out ? { ...out, funds: { ...out.funds, ...body.funds } } : body;
     return out?.funds ? out : null;
   } catch {
     return null;
@@ -156,11 +158,12 @@ export async function loadBenchmarkHistories(codes, { years = null } = {}) {
   const unique = [...new Set(codes)].filter((code) => BENCHMARK_CODE.test(code ?? "")).sort();
   if (!unique.length) return {};
   try {
+    const chunks = [];
+    for (let i = 0; i < unique.length; i += 80) chunks.push(unique.slice(i, i + 80));
+    const bodies = await Promise.all(chunks.map((chunk) => fetchJson(`/api/benchmark-history?codes=${chunk.join(",")}${yearsParam(years)}`)));
     const out = {};
-    for (let i = 0; i < unique.length; i += 80) {
-      const body = await fetchJson(`/api/benchmark-history?codes=${unique.slice(i, i + 80).join(",")}${yearsParam(years)}`);
+    for (const body of bodies)
       for (const [code, s] of Object.entries(body.series ?? {})) out[code] = { name: s.name, series: navSeries({ dates: s.dates, navs: s.values }) };
-    }
     return out;
   } catch {
     return null;
@@ -175,11 +178,13 @@ export async function loadNavHistories(codes, { years = null } = {}) {
   const unique = [...new Set(codes)].filter((code) => Number.isInteger(code) && code > 0).sort((a, b) => a - b);
   if (!unique.length) return { histories: {}, missing: [] };
   try {
+    const chunks = [];
+    for (let i = 0; i < unique.length; i += 80) chunks.push(unique.slice(i, i + 80));
+    const bodies = await Promise.all(chunks.map((chunk) => fetchJson(`/api/nav-history?codes=${chunk.join(",")}${yearsParam(years)}`)));
     const histories = {};
     const missing = [];
-    for (let i = 0; i < unique.length; i += 80) {   // the server accepts up to 80 codes per request
-      const body = await fetchJson(`/api/nav-history?codes=${unique.slice(i, i + 80).join(",")}${yearsParam(years)}`);
-      for (const [code, series] of Object.entries(body.series ?? {})) histories[code] = navSeries(series);
+    for (const body of bodies) {
+      for (const [code, series] of Object.entries(body.series ?? {})) histories[Number(code)] = navSeries(series);
       missing.push(...(body.missing ?? []));
     }
     return { histories, missing };
