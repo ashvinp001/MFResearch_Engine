@@ -86,8 +86,9 @@ export function parseCasDocument(doc, fileName, { nameByIsin = null } = {}) {
   }
   const portfolio = normalizePortfolio(draft);
   if (nameByIsin) {
+    const isJunkName = (n) => !n || n.length < 5 || /^\d[\d\W]*$/.test(n);
     for (const holding of portfolio.holdings) {
-      if (holding.schemeName || !holding.isin || !isValidIsin(holding.isin)) continue;
+      if (!isJunkName(holding.schemeName) || !holding.isin || !isValidIsin(holding.isin)) continue;
       const name = nameByIsin(holding.isin);
       if (name) { holding.schemeName = name; holding.nameSource = "amfi"; }
     }

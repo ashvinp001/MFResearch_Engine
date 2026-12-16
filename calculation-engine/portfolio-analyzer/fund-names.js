@@ -10,7 +10,8 @@
 export function shortFundName(name, plan = null) {
   let text = String(name ?? "")
     .replace(/\s*\((?:formerly|erstwhile)[^)]*\)/gi, "")
-    .replace(/\s*\((?:non[\s-]*)?demat\)/gi, "");
+    .replace(/\s*\((?:non[\s-]*)?demat\)/gi, "")
+    .replace(/\s*\(Advisor[:\s]*[^)]*\)/gi, "");
   const parts = text.split(/\s+-\s+/);
   const end = parts.findIndex((p) => /\b(fund|etf|fof|scheme)\b/i.test(p));
   text = parts.slice(0, end >= 0 ? end + 1 : 1).join(" - ")
@@ -31,6 +32,7 @@ export function shortFundName(name, plan = null) {
  */
 export function planNeutralKey(name) {
   return String(name ?? "").toLowerCase()
+    .replace(/\(advisor[:\s]*[^)]*\)/gi, " ")
     .replace(/\((?:formerly|erstwhile)[^)]*\)/g, " ").replace(/\((?:non[\s-]*)?demat\)/g, " ")
     .replace(/\b(direct|regular|dir|reg|plan|growth|option|gr|non[\s-]*demat|demat)\b/g, " ")
     .replace(/[^a-z0-9&]+/g, " ").trim();

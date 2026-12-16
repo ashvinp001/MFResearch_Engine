@@ -5,12 +5,36 @@ import { log } from "../lib/logger.js";
 import { runPipeline } from "../lib/python.js";
 import { downloadObject } from "../lib/supabase.js";
 import { LIMITS } from "../config.js";
+import { modelPicks, picksEvents } from "./model-picks.js";
 
 const YEARS = /^([1-9]|1\d|20)$/;
 const SCHEME_CODES = (max) => new RegExp(`^\\d{1,7}(,\\d{1,7}){0,${max - 1}}$`);
 const BENCH = "((OB|OHB|AB|AHB|AUB)\\d{1,5}|SB(GOLD|GS|(OB|OHB|AB|AHB|AUB)\\d{1,5}))";
 const BENCH_CODES = new RegExp(`^${BENCH}(,${BENCH}){0,79}$`);
 const ISINS = /^IN[A-Z0-9]{9}[0-9](,IN[A-Z0-9]{9}[0-9]){0,79}$/;
+
+// Answers kept in memory for a short while: the data changes once a day (07:00 IST job), while the same lists are asked
+// again and again (a category opened twice, the team opening the same page) — each pipeline call costs 1–3 s. Identical
+// requests arriving together share one call. Bounded by age and total size; failures are never kept.
+const ANSWER_TTL_MS = 15 * 60 * 1000;
+const ANSWER_MAX_BYTES = 200 * 1024 * 1024;
+const answers = new Map();   // key → { at, body, bytes } (oldest first)
+const inFlight = new Map();  // key → Promise<body>
+let answerBytes = 0;
+function remember(key, body) {
+  const bytes = Buffer.byteLength(body);
+  if (bytes > ANSWER_MAX_BYTES / 4) return;
+  if (answers.has(key)) { answerBytes -= answers.get(key).bytes; answers.delete(key); }
+  answers.set(key, { at: Date.now(), body, bytes });
+  answerBytes += bytes;
+  for (const [k, v] of answers) { if (answerBytes <= ANSWER_MAX_BYTES) break; answers.delete(k); answerBytes -= v.bytes; }
+}
+function recall(key) {
+  const hit = answers.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > ANSWER_TTL_MS) { answers.delete(key); answerBytes -= hit.bytes; return null; }
+  return hit.body;
+}
 
 // A GET route that passes a validated list (and optional years) to a pipeline script.
 function listRoute({ param, pattern, script, years = false, upper = false, invalid, unavailable }) {
@@ -19,10 +43,18 @@ function listRoute({ param, pattern, script, years = false, upper = false, inval
     if (upper) list = list.toUpperCase();
     const y = years ? query.get("years") ?? "" : "";
     if (!pattern.test(list) || (y && !YEARS.test(y))) return sendJson(res, 400, { error: invalid });
+    const key = `${script}|${y}|${list}`;
     try {
-      const { stdout } = await runPipeline(script, [...(y ? [`--years=${y}`] : []), ...list.split(",")]);
-      if (!stdout) throw new Error(`${script} returned nothing`);
-      sendJson(res, 200, stdout);
+      let body = recall(key);
+      if (!body) {
+        if (!inFlight.has(key)) {
+          inFlight.set(key, runPipeline(script, [...(y ? [`--years=${y}`] : []), ...list.split(",")])
+            .then(({ stdout }) => { if (!stdout) throw new Error(`${script} returned nothing`); remember(key, stdout); return stdout; })
+            .finally(() => inFlight.delete(key)));
+        }
+        body = await inFlight.get(key);
+      }
+      sendJson(res, 200, body);
     } catch (error) {
       log(`${script}: ${error.message}`);
       sendJson(res, 503, { error: unavailable });
@@ -47,8 +79,8 @@ async function latestNav({ res }) {
   }
 }
 
-// /api/scorecard-settings — admin only (the admin login; a team login is refused in app.js). GET: the reply
-// says the visitor may edit. POST save, /verify and /password: admin, and the pipeline script also checks the edit password.
+// /api/scorecard-settings — GET for both logins (the team's Portfolio Builder ranks funds with the owner's settings, so
+// both see the same lists; the reply says whether the visitor may edit). Changes: admin only (app.js refuses a team login). POST save, /verify and /password: admin, and the pipeline script also checks the edit password.
 const SETTINGS_COMMANDS = {
   "/api/scorecard-settings": "set",
   "/api/scorecard-settings/verify": "verify",
@@ -112,6 +144,8 @@ const OPTIONAL_ROUTES = await import("./assistant-routes.js").then((m) => m.ROUT
 export async function handleApi(ctx) {
   const { req, pathname } = ctx;
   if (pathname in SETTINGS_COMMANDS) { await scorecardSettings(ctx); return true; }
+  if (pathname === "/api/model-portfolio-picks") { await modelPicks(ctx); return true; }
+  if (pathname === "/api/model-portfolio-picks/events") { picksEvents(ctx); return true; }
   const route = req.method === "GET" ? GET_ROUTES[pathname] ?? OPTIONAL_ROUTES[pathname] : undefined;
   if (!route) return false;
   await route(ctx);

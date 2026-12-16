@@ -149,6 +149,31 @@ export async function saveScorecardSettings(settings, password) {
 }
 
 /**
+ * The Portfolio Builder's fixed fund line-up, set by the admin once a quarter (GET /api/model-portfolio-picks, read fresh
+ * every time so a change shows at once) → { picks: { baskets: { [id]: { quarter, savedAt, A, B } } } | null, canEdit }
+ * | null when unavailable. Never throws.
+ */
+export async function loadModelPicks() {
+  try {
+    return await fetchJson("/api/model-portfolio-picks");
+  } catch {
+    return null;
+  }
+}
+
+/** Saves one basket's line-up (admin login + the edit password) → { picks } | { error }. The password is not kept. */
+export async function saveModelPicks({ basketId, quarter, A, B, swaps, mix }, password) {
+  try {
+    const response = await fetch("/api/model-portfolio-picks", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ basketId, quarter, A, B, swaps, mix, password }) });
+    const body = await response.json().catch(() => ({}));
+    return response.ok && body.picks ? { picks: body.picks } : { error: body.error ?? `HTTP ${response.status}` };
+  } catch (error) {
+    return { error: error.message };
+  }
+}
+
+/**
  * Daily benchmark prices (last 5 years) for these benchmark codes (GET /api/benchmark-history): Pulse's, and
  * our own (SBGOLD, SBGS, SB<pulse code> — data-pipeline/benchmark_blends.py)
  * → { [code]: { name, series } } | null when unavailable. Never throws.

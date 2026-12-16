@@ -27,6 +27,7 @@ export const MARKET_CAP_MIX = {
   "idx-nifty-500":      { large: 72, mid: 20, small:  8 },
   "focused":            { large: 65, mid: 25, small: 10 },
   "multi-cap":          { large: 33, mid: 34, small: 33 },
+  "dividend-yield":     { large: 70, mid: 20, small: 10 },
 };
 
 /** Compute underlying market-cap exposure for an equity option. */
@@ -67,6 +68,8 @@ export const GOLD_BEES_CODE = 140088;
  */
 export const GOLD_FOF_SLUG = "gold-fof";
 export const GOLD_FOF_FILTER = { amfi: "FoF Domestic", include: /\bgold\b/i, exclude: /mining|silver|overseas|world/i };
+/** Commodity is always one of the top Gold Funds of Funds by 3-year return (owner, 2026-12-10). */
+export const GOLD_TOP_N = 3;
 
 /**
  * Preferred AMCs for specific category slugs — used to bias fund selection in model portfolios.
@@ -75,9 +78,9 @@ export const GOLD_FOF_FILTER = { amfi: "FoF Domestic", include: /\bgold\b/i, exc
  */
 export const PREFERRED_AMCS = {
   "large-cap":          ["Nippon India", "ICICI Prudential"],
-  "value":              ["Axis", "ICICI Prudential"],
-  "balanced-advantage": ["ICICI Prudential", "DSP"],
-  "multi-asset":        ["Nippon India", "WhiteOak Capital"],
+  "sectoral-thematic":  ["ICICI Prudential"],
+  "balanced-advantage": ["DSP", "ICICI Prudential"],
+  "multi-asset":        ["WhiteOak Capital", "DSP"],
   "arbitrage":          ["Kotak", "Invesco India"],
 };
 
@@ -106,18 +109,18 @@ export const MODEL_PORTFOLIOS = [
         shortName: "Stability Shield",
         label: "Quality-focused large cap tilt",
         categories: [
-          { slug: "large-cap",  weight: 60 },
-          { slug: "flexi-cap",  weight: 25 },
-          { slug: "value",      weight: 15 },
+          { slug: "large-cap",           weight: 60 },
+          { slug: "flexi-cap",           weight: 25 },
+          { slug: "sectoral-thematic",   weight: 15 },
         ],
       },
       B: {
         shortName: "Diversified Guard",
-        label: "Large-dominant blend with a value tilt",
+        label: "Large-dominant blend with a thematic tilt",
         categories: [
-          { slug: "large-cap",      weight: 70 },
-          { slug: "large-mid-cap",  weight: 20 },
-          { slug: "value",          weight: 10 },
+          { slug: "large-cap",          weight: 70 },
+          { slug: "large-mid-cap",      weight: 20 },
+          { slug: "sectoral-thematic",  weight: 10 },
         ],
       },
     },
@@ -146,12 +149,12 @@ export const MODEL_PORTFOLIOS = [
       },
       B: {
         shortName: "Dynamic Blend",
-        label: "Multi-cap led with mid-cap and value tilt",
+        label: "Multi-cap led with mid-cap and thematic tilt",
         categories: [
-          { slug: "large-cap",  weight: 35 },
-          { slug: "multi-cap",  weight: 30 },
-          { slug: "mid-cap",    weight: 20 },
-          { slug: "value",      weight: 15 },
+          { slug: "large-cap",          weight: 35 },
+          { slug: "multi-cap",          weight: 30 },
+          { slug: "mid-cap",            weight: 20 },
+          { slug: "sectoral-thematic",  weight: 15 },
         ],
       },
     },
@@ -172,22 +175,22 @@ export const MODEL_PORTFOLIOS = [
         shortName: "All-Cap Growth",
         label: "Diversified across all market caps",
         categories: [
-          { slug: "large-cap",  weight: 30 },
-          { slug: "flexi-cap",  weight: 25 },
-          { slug: "mid-cap",    weight: 25 },
-          { slug: "small-cap",  weight: 15 },
-          { slug: "value",      weight:  5 },
+          { slug: "large-cap",          weight: 30 },
+          { slug: "flexi-cap",          weight: 25 },
+          { slug: "mid-cap",            weight: 25 },
+          { slug: "small-cap",          weight: 15 },
+          { slug: "sectoral-thematic",  weight:  5 },
         ],
       },
       B: {
         shortName: "Structured Ascent",
-        label: "Structured large-to-small cap ladder with value tilt",
+        label: "Structured large-to-small cap ladder with thematic tilt",
         categories: [
-          { slug: "large-cap",      weight: 25 },
-          { slug: "large-mid-cap",  weight: 25 },
-          { slug: "mid-cap",        weight: 20 },
-          { slug: "small-cap",      weight: 20 },
-          { slug: "value",          weight: 10 },
+          { slug: "large-cap",          weight: 25 },
+          { slug: "large-mid-cap",      weight: 25 },
+          { slug: "mid-cap",            weight: 20 },
+          { slug: "small-cap",          weight: 20 },
+          { slug: "sectoral-thematic",  weight: 10 },
         ],
       },
     },

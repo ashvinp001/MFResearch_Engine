@@ -12,6 +12,7 @@
 import { h } from "../../../design-system/components/dom.js";
 import { Icon } from "../../../design-system/components/icons.js";
 import { RETURN_VIEW, returnsTable } from "../../../calculation-engine/index.js";
+import { trailingReturn } from "../../../calculation-engine/analytics/returns.js";
 import { loadBenchmarkHistories, loadNavHistories, loadValuationData } from "../../shared/market-data.js";
 import { DASH, formatDate } from "../../shared/format.js";
 import { RESEARCH_YEARS } from "./research-config.js";
@@ -48,6 +49,8 @@ export function prefetchCategory(category, plan = "Regular") {
 
 export function categoryView(category) {
   const state = { view: RETURN_VIEW.TRAILING, plan: "Regular", sort: { key: "name", dir: 1 } };
+  const tbState = { tf: "1y", redraw: () => drawTopBot() };
+  const topBotBox = h("div", { class: "frx-tb-area" });
   const body = h("div", { class: "frx-table-area" });
   const asOf = h("span", { class: "frx-data-date" });
   const count = h("span", { class: "frx-count" });
@@ -75,16 +78,24 @@ export function categoryView(category) {
       h("div", { class: "frx-controls-end" }, count, asOf));   // scheme count and data date opposite the view switch
   }
 
+  function drawTopBot() {
+    if (!data) { topBotBox.replaceChildren(); return; }
+    const section = topBottomSection(data.funds, tbState);
+    topBotBox.replaceChildren(section ?? "");
+  }
+
   let data = null;
   async function load() {
     data = null;
     const plan = state.plan;
     body.replaceChildren(skeleton());
+    topBotBox.replaceChildren();
     const result = await categoryData(category, plan);
     if (plan !== state.plan) return;   // the plan was switched while this was loading
     if (result.error) { body.replaceChildren(h("div", { class: "frx-error" }, Icon("alert", { size: 18 }), ` ${result.error}`)); return; }
     data = result;
     draw();
+    drawTopBot();
     PLANS.filter((p) => p !== plan).forEach((p) => categoryData(category, p));   // the other plan, ready for the switch
   }
 
@@ -116,13 +127,58 @@ export function categoryView(category) {
         h("h1", {}, `${category.name} Funds`),
         h("p", {}, category.text, " Benchmark: ", h("strong", {}, category.benchmark.name), ".")),
       h("div", { class: "frx-cat-meta" }, planToggle)),   // plan switch at the far right of the heading
-    controls, body);
+    controls, topBotBox, body);
   // The table header sticks just below the site's sticky header.
   requestAnimationFrame(() => {
     const header = document.querySelector(".site-header");
     if (header) section.style.setProperty("--frx-top", `${header.offsetHeight}px`);
   });
   return section;
+}
+
+// ─── Top 5 Performers & Bottom 5 Laggards ────────────────────────────────────
+
+const TIMEFRAMES = [
+  { key: "1m",  label: "1M",  period: { months: 1 } },
+  { key: "3m",  label: "3M",  period: { months: 3 } },
+  { key: "6m",  label: "6M",  period: { months: 6 } },
+  { key: "1y",  label: "1Y",  period: { years: 1 } },
+  { key: "3y",  label: "3Y",  period: { years: 3 } },
+  { key: "5y",  label: "5Y",  period: { years: 5 } },
+];
+
+function topBottomSection(funds, tbState) {
+  const tf = TIMEFRAMES.find((t) => t.key === tbState.tf) ?? TIMEFRAMES[3];
+  const ranked = funds
+    .map((f) => ({ name: f.name, ret: trailingReturn(f.series, tf.period) }))
+    .filter((f) => f.ret !== null)
+    .sort((a, b) => b.ret - a.ret);
+  if (ranked.length < 2) return null;
+
+  const top5 = ranked.slice(0, 5);
+  const bot5 = ranked.slice(-5).reverse();
+  const shortName = (n) => n.replace(/\s*\((erstwhile|formerly)[^)]*\)/i, "").replace(/\s+-\s+(Direct|Regular).*$/i, "").replace(/\s+Fund$/i, "");
+  const retPct = (v) => `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(2)}%`;
+
+  const list = (items, cls) => h("table", { class: `frx-tb-table is-${cls}` },
+    h("thead", {}, h("tr", {}, h("th", { class: "frx-tb-rank" }, "#"), h("th", { class: "frx-tb-name" }, "Fund"), h("th", { class: "frx-tb-ret" }, "Return"))),
+    h("tbody", {}, items.map((f, i) => h("tr", {},
+      h("td", { class: "frx-tb-rank" }, String(i + 1)),
+      h("td", { class: "frx-tb-name" }, shortName(f.name)),
+      h("td", { class: `frx-tb-ret is-${cls}` }, retPct(f.ret))))));
+
+  return h("div", { class: "frx-topbot" },
+    h("div", { class: "frx-tb-head" },
+      h("h3", {}, "Top Performers & Laggards"),
+      h("div", { class: "frx-seg frx-tb-seg" }, TIMEFRAMES.map((t) =>
+        h("button", { type: "button", class: t.key === tbState.tf ? "is-on" : "", onclick: () => { tbState.tf = t.key; tbState.redraw(); } }, t.label)))),
+    h("div", { class: "frx-tb-grid" },
+      h("div", { class: "frx-tb-col" },
+        h("div", { class: "frx-tb-label is-top" }, Icon("arrowUp", { size: 15 }), " Top 5 Performers"),
+        list(top5, "top")),
+      h("div", { class: "frx-tb-col" },
+        h("div", { class: "frx-tb-label is-bot" }, Icon("arrowDown", { size: 15 }), " Bottom 5 Laggards"),
+        list(bot5, "bot"))));
 }
 
 /** Placeholder rows with a shimmer while the table loads (MF_Platform_Specification.md P8). */

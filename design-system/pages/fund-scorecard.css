@@ -484,3 +484,7 @@ i.is-fund { background: var(--color-primary); } i.is-bench { background: var(--a
 .fsc-sector-edge.is-neg { color: var(--red); }
 .fsc-sector-best { text-align: left !important; white-space: normal !important; max-width: 260px; font-weight: 600; color: var(--text-primary); }
 .fsc-sector-best small { color: var(--green); font-weight: 800; }
+/* Index Funds & ETFs: an ETF is marked beside its name (both are ranked together). */
+.fsc-etf-tag { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; vertical-align: 2px;
+  background: color-mix(in srgb, var(--olive) 16%, transparent); color: var(--olive); font: 800 10px/1.5 var(--font-display); letter-spacing: .08em; }
+.fsc-etf-tag.is-dark { background: rgba(255, 255, 255, 0.18); color: #fff; }

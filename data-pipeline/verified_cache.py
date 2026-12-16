@@ -35,9 +35,24 @@ def _folder(bucket: str) -> Path:
 
 
 def _write_atomic(target: Path, data: bytes) -> None:
+    """Best effort: the cache only saves a download. On Windows a file another request is reading at that moment cannot
+    be replaced ("Access is denied"), so the replace is retried briefly and otherwise skipped — never failing the
+    request, whose data is already in hand."""
     tmp = target.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, target)
+    try:
+        tmp.write_bytes(data)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, target)
+                return
+            except PermissionError:
+                time.sleep(0.05 * (attempt + 1))
+    except OSError:
+        pass
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def cached_manifest(client, path: str, bucket: str, ttl: int = MANIFEST_TTL) -> dict | None:

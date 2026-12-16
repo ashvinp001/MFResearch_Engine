@@ -12,11 +12,17 @@
  * backtest(slots, bench, n500) → [{ period, cagr, benchCagr, n500Cagr, alpha, alpha500, absolute, coverage }]
  * bearPhases(slots, n50, n500) → [{ name, short, start, end, portfolio, nifty50, nifty500, path, note }]
  * simulate(slots, bench, { mode, amount, years }) → { dates, invested, portfolio, benchmark, ...totals } (lumpsum / SIP)
+ * riskFigures(slots, bench) → { portfolio: { alpha, beta, stdDev, sharpe }, benchmark: { beta, stdDev, sharpe } } | null
+ *   3-year risk from 36 month-end returns (engine riskMetrics, as the Portfolio Analysis report); null when the chosen
+ *   funds do not cover the whole window.
  */
 
 import { anchorNav, daysBetween, navOn, periodStart, xirr } from "../../../calculation-engine/analytics/returns.js";
+import { lastCompletedMonthEnd, monthEnds, riskMetrics } from "../../../calculation-engine/analytics/risk.js";
+import { RISK } from "../../../calculation-engine/config.js";
 import { loadBenchmarkHistories, loadNavHistories } from "../../shared/market-data.js";
 import { APPROX_ANNUAL_RETURN, DEFENSIVE_SPLIT, GOLD_FOF_SLUG } from "../../../calculation-engine/model-portfolio/config.js";
+import { weightMap } from "../../../calculation-engine/model-portfolio/weights.js";
 
 export const PERIODS = [
   { label: "1Y", years: 1 }, { label: "3Y", years: 3 }, { label: "5Y", years: 5 }, { label: "7Y", years: 7 }, { label: "10Y", years: 10 },
@@ -34,7 +40,8 @@ const DIRECT_PLANS_FROM = "2013-01-01";
 // Stored index prices (Pulse) begin in Sep 2016. For earlier phases NIFTY 50 is read from this index fund's NAV
 // (stored from Jan 2015); it tracks the index to within its small expense ratio. No NIFTY 500 fund existed before 2021.
 const NIFTY50_PROXY = { code: 120716, name: "UTI Nifty 50 Index Fund (Direct)" };
-const RECOVERY_DAYS = 120;   // the phase chart runs this far past the trough to show the recovery
+const RECOVERY_DAYS = 120;   // the phase chart runs at least this far past the crash end to show the recovery
+const RECOVERY_SEARCH_DAYS = 3 * 365;   // how long after the crash a return to the starting value is looked for
 
 const indexCache = new Map();
 function loadIndex(code) {
@@ -53,24 +60,37 @@ export async function loadBacktestInputs(benchmarkCode = "OB56") {
   return { bench, n50, n500, n50Proxy };
 }
 
-export function effectiveAllocation(allocation, { debt = true, commodity = true } = {}) {
+/**
+ * The basket's allocation after the "Tailor this basket" switches. Debt can be tailored line by line (owner,
+ * 2026-12-11): a debt line switched off passes its share to the debt lines still on, so Debt keeps its percentage;
+ * with every debt line off it is the same as Debt off (the share moves to equity). a.debtSplit = the debt lines' split.
+ */
+export const DEBT_LINES = [
+  { key: "arbitrage", label: "Arbitrage" },
+  { key: "shortDuration", label: "Short Duration" },
+  { key: "liquid", label: "Liquid" },
+];
+export function effectiveAllocation(allocation, { debt = true, commodity = true, debtLines = {} } = {}) {
   const a = { ...allocation };
-  if (!debt) { a.equity += a.defensive; a.defensive = 0; }
+  const split = Object.fromEntries(DEBT_LINES.map(({ key }) => [key, debtLines[key] === false ? 0 : DEFENSIVE_SPLIT[key]]));
+  const anyDebt = Object.values(split).some((x) => x > 0);
+  a.debtSplit = split;
+  if (!debt || !anyDebt) { a.equity += a.defensive; a.defensive = 0; }
   if (!commodity) { a.equity += a.gold; a.gold = 0; }
   return a;
 }
 
 export function portfolioSlots(portfolio, optionKey, funds, allocation = portfolio.allocation) {
   const f = funds ?? {};
-  const slots = portfolio.equityOptions[optionKey].categories.map(({ slug, weight }) =>
-    ({ label: slug, kind: "equity", weight: (weight / 100) * allocation.equity, series: f[slug]?.series ?? null }));
+  const w = weightMap(portfolio, optionKey, allocation);   // rounded to 2.5% steps (owner)
+  const slots = portfolio.equityOptions[optionKey].categories.map(({ slug }) =>
+    ({ label: slug, kind: "equity", weight: w[slug] ?? 0, series: f[slug]?.series ?? null }));
   const hybrid = portfolio.hybrid[optionKey];
-  slots.push({ label: hybrid, kind: "hybrid", weight: allocation.hybrid, series: f[hybrid]?.series ?? null });
-  const def = allocation.defensive;
-  slots.push({ label: "arbitrage", kind: "debt", weight: (DEFENSIVE_SPLIT.arbitrage / 100) * def, series: f.arbitrage?.series ?? null, approxAnnual: APPROX_ANNUAL_RETURN.liquid });
-  slots.push({ label: "shortDuration", kind: "debt", weight: (DEFENSIVE_SPLIT.shortDuration / 100) * def, series: null, approxAnnual: APPROX_ANNUAL_RETURN.shortDuration });
-  slots.push({ label: "liquid", kind: "debt", weight: (DEFENSIVE_SPLIT.liquid / 100) * def, series: null, approxAnnual: APPROX_ANNUAL_RETURN.liquid });
-  slots.push({ label: GOLD_FOF_SLUG, kind: "commodity", weight: allocation.gold, series: f[GOLD_FOF_SLUG]?.series ?? null, approxAnnual: APPROX_ANNUAL_RETURN.gold });
+  slots.push({ label: hybrid, kind: "hybrid", weight: w[hybrid] ?? 0, series: f[hybrid]?.series ?? null });
+  slots.push({ label: "arbitrage", kind: "debt", weight: w.arbitrage ?? 0, series: f.arbitrage?.series ?? null, approxAnnual: APPROX_ANNUAL_RETURN.liquid });
+  slots.push({ label: "shortDuration", kind: "debt", weight: w["short-duration"] ?? 0, series: null, approxAnnual: APPROX_ANNUAL_RETURN.shortDuration });
+  slots.push({ label: "liquid", kind: "debt", weight: w.liquid ?? 0, series: null, approxAnnual: APPROX_ANNUAL_RETURN.liquid });
+  slots.push({ label: GOLD_FOF_SLUG, kind: "commodity", weight: w[GOLD_FOF_SLUG] ?? 0, series: f[GOLD_FOF_SLUG]?.series ?? null, approxAnnual: APPROX_ANNUAL_RETURN.gold });
   return slots.filter((s) => s.weight > 0);
 }
 
@@ -133,6 +153,12 @@ export function backtest(slots, bench, n500) {
   });
 }
 
+function dailyDates(start, end) {
+  const dates = [];
+  for (let d = start; d <= end; d = new Date(Date.parse(`${d}T00:00:00Z`) + 864e5).toISOString().slice(0, 10)) dates.push(d);
+  return dates;
+}
+
 function weeklyDates(start, end) {
   const dates = [];
   for (let d = start; d < end; d = new Date(Date.parse(`${d}T00:00:00Z`) + 7 * 864e5).toISOString().slice(0, 10)) dates.push(d);
@@ -147,34 +173,65 @@ function indexPath(series, start, dates) {
   return dates.map((d) => { const b = anchorNav(series, d); return b && b.date >= a.date ? (100 * b.nav) / a.nav : null; });
 }
 
-const trough = (path) => (path?.some((v) => v !== null) ? Math.min(...path.filter((v) => v !== null)) / 100 - 1 : null);
+/** Lowest point within the crash window and the first date after it back at 100 (the start value), for one path. */
+function fallStats(path, dates, inPhase) {
+  if (!path?.some((v) => v !== null)) return null;
+  let low = Infinity, at = -1;
+  path.forEach((v, i) => { if (inPhase[i] && v !== null && v < low) { low = v; at = i; } });
+  if (at < 0) return null;
+  const back = path.findIndex((v, i) => i > at && v !== null && v >= 100);
+  return {
+    fall: low / 100 - 1, bottom: dates[at], bottomIndex: at,
+    daysToBottom: daysBetween(dates[0], dates[at]),
+    recovered: back >= 0 ? dates[back] : null, recoveredIndex: back >= 0 ? back : null,
+    daysToRecover: back >= 0 ? daysBetween(dates[at], dates[back]) : null,
+  };
+}
 
 /**
- * Each bear phase: the portfolio's value path (weekly, 100 at the phase start) and its deepest fall, next to NIFTY 50
- * and NIFTY 500. The portfolio is measured only when funds holding most of the equity had a NAV at the phase start.
+ * Each bear phase: the portfolio's value path (daily through the crash, weekly after; 100 at the phase start) next to NIFTY 50 and NIFTY 500, with each
+ * line's deepest fall, the date of the bottom, the weeks to it, and when it was back at its starting value (searched up to
+ * RECOVERY_SEARCH_DAYS after the crash). The chart runs RECOVERY_DAYS past the crash end, or to the later of the two
+ * recoveries when that comes sooner than the search limit. The portfolio is measured only when funds holding most of the
+ * equity had a NAV at the phase start.
+ *   → [{ name, short, start, end, story, dates, inPhase, path, n50Path, n500Path, portfolio, nifty50, nifty500,
+ *        stats: { portfolio, nifty50, nifty500 } (fallStats | null), note, sources, n50FromFund }]
  */
 export function bearPhases(slots, n50, n500, n50Proxy = null) {
   const equityWeight = slots.filter((s) => s.kind === "equity").reduce((a, s) => a + s.weight, 0);
+  const lastData = endDateOf(slots);
   return BEAR_PHASES.map((phase) => {
-    const chartEnd = new Date(Date.parse(`${phase.end}T00:00:00Z`) + RECOVERY_DAYS * 864e5).toISOString().slice(0, 10);
-    const dates = weeklyDates(phase.start, chartEnd);
-    const inPhase = dates.map((d) => d <= phase.end);
+    const plus = (iso, days) => new Date(Date.parse(`${iso}T00:00:00Z`) + days * 864e5).toISOString().slice(0, 10);
+    const searchEnd = [plus(phase.end, RECOVERY_SEARCH_DAYS), lastData].sort()[0];
+    // Daily through the crash (so the true bottom is caught), weekly after it.
+    const all = [...dailyDates(phase.start, phase.end), ...weeklyDates(plus(phase.end, 7), searchEnd)];
+    const inAll = all.map((d) => d <= phase.end);
     const coveredEquity = slots.filter((s) => s.kind === "equity" && s.series && navOn(s.series, phase.start, "previous"))
       .reduce((a, s) => a + s.weight, 0);
-    let path = null, note = null;
+    let fullPath = null, note = null;
     if (phase.start < DIRECT_PLANS_FROM) note = "Direct plans began in January 2013 — the portfolio cannot be measured this far back.";
     else if (!equityWeight || coveredEquity / equityWeight < 0.6) note = "Most of today's selected funds were not yet launched in this phase.";
-    else path = dates.map((d) => { const g = growthBetween(slots, phase.start, d); return g ? 100 * g.growth : null; });
-    let p50 = indexPath(n50, phase.start, dates);
-    const p50FromFund = !p50 && Boolean(p50 = indexPath(n50Proxy, phase.start, dates));
-    const p500 = indexPath(n500, phase.start, dates);
+    else fullPath = all.map((d) => { const g = growthBetween(slots, phase.start, d); return g ? 100 * g.growth : null; });
+    let full50 = indexPath(n50, phase.start, all);
+    const p50FromFund = !full50 && Boolean(full50 = indexPath(n50Proxy, phase.start, all));
+    const full500 = indexPath(n500, phase.start, all);
+    const statsAll = { portfolio: fallStats(fullPath, all, inAll), nifty50: fallStats(full50, all, inAll), nifty500: fallStats(full500, all, inAll) };
+
+    // Chart window: at least RECOVERY_DAYS past the crash end; longer to show the portfolio's recovery (and the index's).
+    const minEnd = plus(phase.end, RECOVERY_DAYS);
+    const wanted = [statsAll.portfolio?.recovered, statsAll.nifty50?.recovered].filter(Boolean).sort().at(-1) ?? null;
+    const chartEnd = wanted && wanted > minEnd ? plus(wanted, 28) : minEnd;
+    const n = Math.max(2, all.filter((d) => d <= chartEnd).length);
+    const cut = (p) => (p ? p.slice(0, n) : null);
+    const dates = all.slice(0, n), inPhase = inAll.slice(0, n);
+
     const sources = [];
     if (p50FromFund) sources.push(`NIFTY 50 is read from ${NIFTY50_PROXY.name} NAV, as index prices are stored from Sep 2016.`);
-    else if (!p50) sources.push("NIFTY 50 prices are not available this far back (index data starts Sep 2016).");
-    if (!p500) sources.push("NIFTY 500 prices are not available this far back (index data starts Sep 2016; no NIFTY 500 fund existed then).");
-    const fall = (p) => trough(p?.map((v, i) => (inPhase[i] ? v : null)));
-    return { ...phase, dates, inPhase, path, n50Path: p50, n500Path: p500, n50FromFund: p50FromFund,
-      portfolio: fall(path), nifty50: fall(p50), nifty500: fall(p500), note, sources };
+    else if (!full50) sources.push("NIFTY 50 prices are not available this far back (index data starts Sep 2016).");
+    if (!full500) sources.push("NIFTY 500 prices are not available this far back (index data starts Sep 2016; no NIFTY 500 fund existed then).");
+    return { ...phase, dates, inPhase, path: cut(fullPath), n50Path: cut(full50), n500Path: cut(full500), n50FromFund: p50FromFund,
+      portfolio: statsAll.portfolio?.fall ?? null, nifty50: statsAll.nifty50?.fall ?? null, nifty500: statsAll.nifty500?.fall ?? null,
+      stats: statsAll, note, sources };
   });
 }
 
@@ -205,4 +262,22 @@ export function simulate(slots, bench, { mode = "lumpsum", amount = 100000, year
     totalInvested: invested.at(-1), finalPortfolio: finalP, finalBenchmark: finalB,
     xirrPortfolio: finalP ? xirr(cash(finalP)) : null, xirrBenchmark: finalB ? xirr(cash(finalB)) : null,
   };
+}
+
+/** Month-to-month growth of the portfolio (weights held each month) and of the index, over the last 36 months. */
+export function riskFigures(slots, bench) {
+  if (!bench) return null;
+  const dates = monthEnds(lastCompletedMonthEnd(endDateOf(slots)), RISK.windowMonths + 1);
+  const port = [], index = [];
+  for (let i = 1; i < dates.length; i++) {
+    const g = growthBetween(slots, dates[i - 1], dates[i]);
+    const a = navOn(bench, dates[i - 1], "previous"), b = navOn(bench, dates[i], "previous");
+    if (!g || g.coverage < 0.95 || !a || !b) return null;
+    port.push(g.growth - 1);
+    index.push(b.nav / a.nav - 1);
+  }
+  const cagr = (monthly) => monthly.reduce((v, r) => v * (1 + r), 1) ** (12 / monthly.length) - 1;
+  const p = riskMetrics({ monthly: port, cagr3y: cagr(port), benchmarkMonthly: index, benchmarkCagr3y: cagr(index) });
+  const b = riskMetrics({ monthly: index, cagr3y: cagr(index) });
+  return p ? { portfolio: p, benchmark: b ? { ...b, beta: 1 } : null } : null;
 }

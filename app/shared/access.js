@@ -24,11 +24,13 @@ let pending = null;
 
 export function access() {
   pending ??= (async () => {
-    if (!tabSignedIn()) { await signOut(); return leaving(); }
     try {
       const r = await fetch("/api/whoami", { cache: "no-store" });
       if (r.status === 401) { location.replace("/"); return leaving(); }   // the session ended (expired, server restart)
       const a = r.ok ? await r.json() : null;
+      // Office-network mode (server --lan): no sign-in at all, so there is no tab sign-in to check.
+      if (a?.open) return { role: a.role === "admin" ? "admin" : "team", signedIn: false };
+      if (!tabSignedIn()) { await signOut(); return leaving(); }
       return { role: a?.role === "admin" ? "admin" : "team", signedIn: Boolean(a?.signedIn) };
     } catch {
       return { role: "team", signedIn: true };
@@ -38,7 +40,8 @@ export function access() {
 }
 
 /** Routes a role may not open. */
-export const hiddenRoutes = (role) => (role === "admin" ? [] : [ROUTES.FUND_SCORECARD, ROUTES.MODEL_PORTFOLIO]);
+// The team opens the Portfolio Builder too (owner, 2026-12-10); only the admin login can change its funds.
+export const hiddenRoutes = (role) => (role === "admin" ? [] : [ROUTES.FUND_SCORECARD]);
 
 export async function signOut() {
   try { sessionStorage.removeItem(TAB_KEY); } catch { /* storage unavailable */ }

@@ -14,7 +14,7 @@ const PRINTED_TITLE_RE = /^(MRS|MR|MS|MISS|DR|SHRI|SMT|KUMARI|KUM)\.?\s+(?=\S)/i
 
 export function normalizePortfolio(portfolio) {
   for (const holding of portfolio.holdings) {
-    holding.schemeName = tidy(holding.schemeName);
+    holding.schemeName = tidySchemeName(tidy(holding.schemeName));
     holding.amc = tidy(holding.amc);
     holding.folio = tidy(holding.folio);
     holding.status = isNotHeld(holding) ? "redeemed" : "active";
@@ -49,4 +49,12 @@ function tidy(text) {
   if (text == null) return null;
   const cleaned = String(text).replace(/\s+/g, " ").trim();
   return cleaned === "" ? null : cleaned;
+}
+
+export function tidySchemeName(name) {
+  if (name == null) return null;
+  return String(name)
+    .replace(/\s*\(Advisor[:\s]*[^)]*\)/gi, "")
+    .replace(/\s*\((?:non[\s-]*)?demat\)/gi, "")
+    .replace(/\s+/g, " ").trim() || null;
 }

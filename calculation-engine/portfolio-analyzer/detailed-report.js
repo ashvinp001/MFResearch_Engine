@@ -194,7 +194,7 @@ export function buildDetailedReport({ portfolio, fundData = null, verdicts = {},
 /** A scheme's name without plan, option, demat or "formerly" wording: "Mirae Asset Large Cap Fund - Direct Plan - Growth
  * (Demat)" → "Mirae Asset Large Cap Fund". */
 function schemeName(name) {
-  const clean = String(name ?? "").replace(/\s*\((?:formerly|erstwhile)[^)]*\)/gi, "").replace(/\s*\((?:non[\s-]*)?demat\)/gi, "");
+  const clean = String(name ?? "").replace(/\s*\((?:formerly|erstwhile)[^)]*\)/gi, "").replace(/\s*\((?:non[\s-]*)?demat\)/gi, "").replace(/\s*\(Advisor[:\s]*[^)]*\)/gi, "");
   const parts = clean.split(/\s+-\s+/);
   const end = parts.findIndex((p) => /\b(fund|etf|fof)\b/i.test(p));
   return parts.slice(0, end >= 0 ? end + 1 : 1).join(" - ")

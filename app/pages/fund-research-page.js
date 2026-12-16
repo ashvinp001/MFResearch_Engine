@@ -82,8 +82,7 @@ function assetBox(asset, i, funds) {
 function equityCategories() {
   const grid = h("div", { class: "frx-cats" }, EQUITY_CATEGORIES.map((c, i) => categoryBox(c, i, null)));
   fundCounts((counts) => grid.replaceChildren(...EQUITY_CATEGORIES.map((c, i) => categoryBox(c, i, counts.get(c.slug)))));
-  // Fetch the live categories' data in the background now, so opening one is instant.
-  EQUITY_CATEGORIES.filter((c) => c.ready).forEach((c) => { prefetchCategory(c, "Regular"); prefetchCategory(c, "Direct"); });
+  // A category's data is fetched when its box is pointed at or focused, so it opens quickly — not all twelve at once.
   return h("section", { class: "frx-home" },
     h("div", { class: "frx-section-head" }, h("h2", {}, "Equity Fund Categories"),
       h("p", {}, `${EQUITY_CATEGORIES.length} SEBI categories · each measured against its benchmark index`)),
@@ -106,6 +105,7 @@ function categoryBox(category, i, n) {
   ];
   const attrs = { class: `frx-cat${category.ready ? " is-ready" : ""}`, style: { "--accent": `var(--${category.accent})`, "--i": i } };
   return category.ready
-    ? h("a", { ...attrs, href: `${ROUTES.FUND_RESEARCH}/${category.slug}` }, inner)
+    ? h("a", { ...attrs, href: `${ROUTES.FUND_RESEARCH}/${category.slug}`,
+      onmouseenter: () => prefetchCategory(category, "Regular"), onfocus: () => prefetchCategory(category, "Regular") }, inner)
     : h("div", { ...attrs, "aria-disabled": "true" }, inner);
 }

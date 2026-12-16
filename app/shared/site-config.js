@@ -10,6 +10,7 @@ export const ROUTES = Object.freeze({
   FUND_RESEARCH: "#/fund-research",
   FUND_SCORECARD: "#/fund-scorecard",
   MODEL_PORTFOLIO: "#/model-portfolio",
+  CALCULATORS: "#/calculators",
 });
 
 // accent = a brand palette token name; each tab carries its own colour.
@@ -18,14 +19,15 @@ export const SITE_NAV = [
   { label: "Portfolio Analyzer", href: ROUTES.PORTFOLIO_ANALYZER, icon: "pie", accent: "green" },
   { label: "Fund Research", href: ROUTES.FUND_RESEARCH, icon: "search", accent: "blue" },
   { label: "Fund Scorecard", href: ROUTES.FUND_SCORECARD, icon: "trend", accent: "violet" },
-  { label: "Model Portfolios", href: ROUTES.MODEL_PORTFOLIO, icon: "layers", accent: "amber" },
+  { label: "Portfolio Builder", href: ROUTES.MODEL_PORTFOLIO, icon: "layers", accent: "amber" },
+  { label: "Calculators", href: ROUTES.CALCULATORS, icon: "calculator", accent: "teal" },
 ];
 
 export const SITE_FOOTER = {
   name: "Prosperr.io Wealth",
   tagline: "Research tools that help advisors give every client clear, confident answers.",
   columns: [
-    { title: "Tools", links: [{ label: "Portfolio Analyzer", href: ROUTES.PORTFOLIO_ANALYZER }, { label: "Fund Research", href: ROUTES.FUND_RESEARCH }, { label: "Fund Scorecard", href: ROUTES.FUND_SCORECARD }, { label: "Model Portfolios", href: ROUTES.MODEL_PORTFOLIO }] },
+    { title: "Tools", links: [{ label: "Portfolio Analyzer", href: ROUTES.PORTFOLIO_ANALYZER }, { label: "Fund Research", href: ROUTES.FUND_RESEARCH }, { label: "Fund Scorecard", href: ROUTES.FUND_SCORECARD }, { label: "Portfolio Builder", href: ROUTES.MODEL_PORTFOLIO }, { label: "Calculators", href: ROUTES.CALCULATORS }] },
   ],
   legal: "© Prosperr.io Wealth · Mutual fund investments are subject to market risks. Read all scheme-related documents carefully. Information shown is for portfolio review and is not investment advice.",
 };

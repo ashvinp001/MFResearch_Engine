@@ -324,21 +324,18 @@
 .dr-exits-total { margin: 0; padding: 8px 14px 9px; font-size: 9.6px; line-height: 1.5; color: var(--text-secondary); background: var(--surface-alt, #f4f7fc); }
 .dr-exits-total strong { color: var(--text-primary); }
 
-/* v2.5 Suggestion Box: a panel that stands out — header band, then one card per group */
-.dr-sbox-head { display: flex; gap: 10px; align-items: center; margin-top: 14px; padding: 10px 14px; border-radius: 9px 9px 0 0; background: var(--amber); color: var(--text-on-primary); }
-.dr-sbox-icon { width: 22px; height: 22px; flex: none; display: grid; place-content: center; border-radius: 50%; background: var(--text-on-primary); color: var(--amber); font-size: 12px; font-weight: 800; }
-.dr-sbox-title { font-family: var(--font-display); font-size: 12px; font-weight: 800; letter-spacing: 0.12em; }
-.dr-sbox-sub { font-size: 9.2px; opacity: 0.95; }
-.dr-sbox { padding: 9px 14px 10px; border: 1px solid var(--amber); border-top: none; background: var(--surface-tint-amber); }
-.dr-sbox:last-of-type { border-radius: 0 0 9px 9px; }
-.dr-sbox.is-balance { background: var(--surface-tint-navy); }
-.dr-sbox.is-info { background: var(--surface, #fff); }
-.dr-sbox-group { display: flex; align-items: center; gap: 7px; font-family: var(--font-display); font-size: 9.2px; font-weight: 800; letter-spacing: 0.1em; color: var(--navy); }
-.dr-sbox-num { width: 15px; height: 15px; display: grid; place-content: center; border-radius: 50%; background: var(--navy); color: var(--text-on-primary); font-size: 8.5px; }
-.dr-sbox-list { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 6px; }
-.dr-sbox-list > li { font-size: 10px; line-height: 1.55; color: var(--text-secondary); }
-.dr-sbox-item-title { display: block; font-family: var(--font-display); font-size: 10.2px; color: var(--text-primary); }
-.dr-sbox-items { margin: 3px 0 0; padding-left: 14px; display: grid; gap: 1px; font-size: 9.6px; }
+/* Suggestion Box — orange bordered box with star */
+.dr-sbox { margin-top: 10px; border: 1.5px solid var(--amber, #e8a020); border-radius: 10px; overflow: hidden; }
+.dr-sbox-header { display: flex; align-items: center; gap: 8px; padding: 8px 16px;
+  background: color-mix(in srgb, var(--amber, #e8a020) 12%, var(--surface, #fff));
+  font-family: var(--font-display); font-size: 12px; font-weight: 800; letter-spacing: 0.08em; color: var(--navy); }
+.dr-sbox-star { font-size: 15px; color: var(--amber, #e8a020); }
+.dr-sbox-body { padding: 10px 16px; display: grid; gap: 10px; }
+.dr-sbox-item { padding-bottom: 8px; border-bottom: 1px solid color-mix(in srgb, var(--amber, #e8a020) 20%, transparent); }
+.dr-sbox-item:last-child { padding-bottom: 0; border-bottom: none; }
+.dr-sbox-title { font-family: var(--font-display); font-size: 11px; font-weight: 700; color: var(--text-primary); margin-bottom: 2px; }
+.dr-sbox-text { font-size: 10.5px; line-height: 1.6; color: var(--text-secondary); }
+.dr-sbox-list { margin: 4px 0 0; padding-left: 16px; display: grid; gap: 2px; font-size: 10px; line-height: 1.55; color: var(--text-secondary); }
 
 /* Section 05 */
 .dr-vsum { margin-top: 14px; }
@@ -429,3 +426,12 @@
 .dr-ret th.num, .dr-ret td.num,
 .dr-risk th.num, .dr-risk td.num { text-align: center; }
 .dr-holdings tr > .num:nth-child(n+3):nth-child(-n+5) { text-align: center; }
+
+/* Disclaimer — shared by both CAS report and Portfolio Builder */
+.dr-disclaimer { margin-top: 14px; padding: 10px 16px; border: 1px solid color-mix(in srgb, var(--navy) 25%, transparent); border-radius: 6px; background: var(--surface-tint-blue, color-mix(in srgb, var(--navy) 3%, var(--surface, #fff))); }
+.dr-disclaimer-page .dr-disclaimer { margin-top: auto; }
+.dr-disclaimer-head { font-family: var(--font-display); font-size: 9px; font-weight: 800; letter-spacing: 0.14em; color: var(--navy); margin-bottom: 5px; padding-bottom: 4px; border-bottom: 1px solid color-mix(in srgb, var(--navy) 15%, transparent); }
+.dr-disclaimer p { margin: 4px 0 0; font-size: 8.5px; line-height: 1.55; color: var(--text-muted); }
+.dr-disclaimer p:first-of-type { margin-top: 0; }
+.dr-disclaimer-page { display: flex; }
+.dr-disclaimer-page .dr-body { display: flex; flex-direction: column; justify-content: center; }

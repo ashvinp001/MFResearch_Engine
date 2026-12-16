@@ -6,7 +6,7 @@
  */
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const SVG_TAGS = new Set(["svg", "g", "path", "circle", "rect", "line", "text", "title"]);
+const SVG_TAGS = new Set(["svg", "g", "path", "circle", "rect", "line", "text", "title", "defs", "linearGradient", "stop", "polyline", "polygon", "tspan", "clipPath", "ellipse"]);
 
 export function h(tag, attrs = {}, ...children) {
   const el = SVG_TAGS.has(tag) ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);

@@ -1,6 +1,15 @@
 /* Website shell: header, hero band, footer, entrance motion. Tokens only. */
 
 /* ---------- Header ---------- */
+/* Tab changes: only the page area cross-fades (app/main.js); the header, footer and Arth swap without motion. */
+html.is-page-fade .site-view { view-transition-name: page; }
+::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+::view-transition-old(page) { animation: 120ms ease-out both vt-out; }
+::view-transition-new(page) { animation: 220ms cubic-bezier(0.22, 1, 0.36, 1) both vt-in; }
+::view-transition-group(page) { animation-duration: 220ms; }
+@keyframes vt-out { to { opacity: 0; } }
+@keyframes vt-in { from { opacity: 0; transform: translateY(8px); } }
+
 .site-header {
   position: sticky;
   top: 0;

@@ -31,13 +31,76 @@ export const HYBRID_CATEGORIES = [
 ];
 
 /**
+ * Other Funds — fund of funds and goal-based funds hold very different things (gold, equity, debt, overseas), so each
+ * fund is measured against its own peer-stats benchmark (ownBenchmark); NIFTY 50 is used only where none is mapped.
+ */
+const OWN = { code: "OB48", name: "NIFTY 50" };
+export const OTHER_CATEGORIES = [
+  { slug: "fof-domestic", accent: "teal",   icon: "layers",  name: "FoF – Domestic",  benchmark: OWN, amfi: ["FoF Domestic"],      ownBenchmark: true },
+  { slug: "fof-overseas", accent: "violet", icon: "pie",     name: "FoF – Overseas",  benchmark: OWN, amfi: ["FoF Overseas"],      ownBenchmark: true },
+  { slug: "retirement",   accent: "green",  icon: "shield",  name: "Retirement",      benchmark: OWN, amfi: ["Retirement Fund"],   ownBenchmark: true },
+  { slug: "childrens",    accent: "amber",  icon: "sparkle", name: "Children's",      benchmark: OWN, amfi: ["Children's Fund"],   ownBenchmark: true },
+];
+
+/** Any rated category (equity, hybrid, other, index) by slug, or null. */
+export function scorecardCategory(slug, equity = []) {
+  return equity.find((c) => c.slug === slug) ?? HYBRID_CATEGORIES.find((c) => c.slug === slug) ?? OTHER_CATEGORIES.find((c) => c.slug === slug)
+    ?? INDEX_SCORECARD.find((c) => c.slug === (ETF_ALIAS[slug] ?? slug)) ?? ETF_SCORECARD.find((c) => c.slug === slug) ?? null;
+}
+
+/**
  * Index Funds: one category card; its sub-categories are the indices in calculation-engine/index-funds.js
  * TRACKED_INDICES, grouped by family. Each is rated against funds tracking the same index.
  */
 export const INDEX_CARD = { slug: "index-funds", name: "Index Funds", accent: "steel", icon: "pie", note: "rated on tracking" };
 export const INDEX_SCORECARD = TRACKED_INDICES.map((t) => ({ ...t, kind: "index", index: { code: t.code, name: t.name }, benchmark: { code: t.code, name: t.name } }));
 const SHORT = { broad: "Broad market", factor: "Factor", sector: "Sector" };
-export const INDEX_GROUPS = ["broad", "factor", "sector"].map((family) => ({ family, label: SHORT[family], title: INDEX_FAMILY[family].label, items: INDEX_SCORECARD.filter((c) => c.family === family) }));
+const INDEX_ONLY_GROUPS = ["broad", "factor", "sector"].map((family) => ({ family, label: SHORT[family], title: INDEX_FAMILY[family].label, items: INDEX_SCORECARD.filter((c) => c.family === family) }));
+
+/**
+ * Index Funds & ETFs — one category (owner, 2026-12-10). Both are rated on how closely they track their index, so each
+ * index (NIFTY 50, Sensex, Bank…) ranks its index funds AND its ETFs together. Index funds belong to an index by their
+ * verified benchmark; ETFs by the index in their scheme name (most ETFs have no verified benchmark in the peer statistics).
+ * ETFs have one plan, so they appear under both the Regular and the Direct view. Gold and Silver ETFs (verified domestic
+ * gold price, price of silver) are their own group; debt and overseas ETFs each track their own index (too few per index
+ * to rank), so they stay "mapping in progress".
+ */
+const norm = (name) => ` ${String(name).toLowerCase().replace(/[^a-z0-9:]+/g, " ").replace(/\b(nifty|bse)(\d)/g, "$1 $2").replace(/\s+/g, " ")} `;
+const ETF_NAME = {
+  "idx-nifty-50": (n) => / nifty 50 /.test(n) && !/ (equal|value|shariah|next|quality|momentum|arbitrage) /.test(n),
+  "idx-sensex": (n) => / sensex /.test(n) && !/ (next|top) /.test(n),
+  "idx-next-50": (n) => / nifty next 50 /.test(n),
+  "idx-midcap-150": (n) => / nifty midcap 150 /.test(n) && !/ (momentum|quality) /.test(n),
+  "idx-smallcap-250": (n) => / nifty smallcap 250 /.test(n) && !/ (momentum|quality) /.test(n),
+  "idx-nifty-500": (n) => / nifty 500 /.test(n) && !/ (momentum|value|quality|low|healthcare|multicap|flexicap|growth) /.test(n),
+  "idx-momentum-30": (n) => / nifty 200 momentum 30 /.test(n),
+  "idx-equal-weight-50": (n) => / nifty 50 equal weight /.test(n),
+  "idx-bank": (n) => / nifty bank /.test(n),
+  "idx-it": (n) => / nifty it /.test(n),
+};
+export const ETF_EQUITY_AMFI = ["Equity ETF", "Other ETFs", "Other ETF"];
+export const ETF_PLAN = "ETF";
+/** The ETFs that track an index of the Index Funds list, by scheme name; null for other indices. */
+export const etfNameMatch = (indexSlug) => (ETF_NAME[indexSlug] ? (name) => ETF_NAME[indexSlug](norm(name)) : null);
+export const isEtfScheme = (scheme) => scheme?.plan === ETF_PLAN;
+
+/** Gold and Silver ETFs: their own group of the Index Funds & ETFs category (ETFs only). */
+export const ETF_SCORECARD = [
+  { slug: "gold-etf", name: "Gold", code: "SBGOLD", indexName: "Domestic Gold Price", family: "commodity", accent: "amber", icon: "sparkle", amfi: ["Gold ETF"] },
+  { slug: "silver-etf", name: "Silver", code: "OB202", indexName: "Price of Silver", family: "commodity", accent: "steel", icon: "sparkle", amfi: ["Silver ETF"] },
+].map((c) => ({ ...c, kind: "index", etf: true, index: { code: c.code, name: c.indexName }, benchmark: { code: c.code, name: c.indexName } }));
+/** Earlier ETF addresses and the home cards: an equity ETF group opens its index's combined page. */
+export const ETF_ALIAS = {
+  "equity-etf": "idx-nifty-50",
+  ...Object.fromEntries(TRACKED_INDICES.map((t) => [`etf-${t.slug.replace(/^idx-/, "")}`, t.slug])),
+};
+/** Kept for links from the ETF cards (Equity ETF → NIFTY 50; Gold; Silver). */
+export const ETF_HOME_LINK = { "equity-etf": "idx-nifty-50", "gold-etf": "gold-etf", "silver-etf": "silver-etf" };
+/** Debt and overseas ETFs: shown on the home page as mapping in progress. */
+export const ETF_PENDING = [
+  { slug: "debt-etf", accent: "blue", icon: "shield", name: "Debt ETF", sub: "fixed income", amfi: ["Debt ETF", "Index Funds - Debt"] },
+  { slug: "overseas-etf", accent: "violet", icon: "pie", name: "Overseas ETF", sub: "international markets", amfi: ["ETFs investing overseas"] },
+];
 
 /** All sections shown on the Fund Scorecard home page, in display order. */
 export const HOME_SECTIONS = [
@@ -72,20 +135,9 @@ export const HOME_SECTIONS = [
     ],
   },
   {
-    slug: "index", icon: "index", accent: "blue", title: "Index Funds",
-    text: "Passively managed funds that replicate a market index, rated on tracking accuracy.",
+    slug: "index", icon: "index", accent: "blue", title: "Index Funds & ETFs",
+    text: "Index funds and exchange-traded funds that replicate a market index, gold or silver — ranked together, on tracking accuracy.",
     categories: "index",   // special: rendered as INDEX_CARD
-  },
-  {
-    slug: "etf", icon: "etf", accent: "olive", title: "ETFs",
-    text: "Exchange-traded funds bought and sold on the stock exchange like shares.",
-    categories: [
-      { slug: "equity-etf",    accent: "navy",   icon: "trend",   name: "Equity ETF",           sub: "index-tracking equity", amfi: ["Equity ETF", "Index Funds - Equity"] },
-      { slug: "gold-etf",      accent: "amber",  icon: "sparkle", name: "Gold ETF",              sub: "physical gold",         amfi: ["Gold ETF"] },
-      { slug: "silver-etf",    accent: "steel",  icon: "sparkle", name: "Silver ETF",            sub: "physical silver",       amfi: ["Silver ETF"] },
-      { slug: "debt-etf",      accent: "blue",   icon: "shield",  name: "Debt ETF",              sub: "fixed income",          amfi: ["Debt ETF", "Index Funds - Debt"] },
-      { slug: "overseas-etf",  accent: "violet", icon: "pie",     name: "Overseas ETF",          sub: "international markets", amfi: ["ETFs investing overseas"] },
-    ],
   },
   {
     slug: "debt", icon: "debt", accent: "steel", title: "Debt Funds",
@@ -120,3 +172,7 @@ export const HOME_SECTIONS = [
     ],
   },
 ];
+
+/** The Index Funds & ETFs category's groups: the index families, then Gold & Silver (ETFs). */
+export const INDEX_GROUPS = [...INDEX_ONLY_GROUPS,
+  { family: "commodity", label: "Gold & Silver", title: "Gold & Silver ETFs", items: ETF_SCORECARD }];

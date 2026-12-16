@@ -208,3 +208,28 @@
 }
 /* Narrow screens: the table scrolls sideways inside its card instead of widening the page. */
 @media (max-width: 1100px) { .frx-table-wrap { overflow-x: auto; } .frx-table thead th { top: 0; } }
+
+/* ---------- Top 5 Performers & Bottom 5 Laggards ---------- */
+.frx-tb-area { min-width: 0; }
+.frx-topbot { display: grid; gap: 14px; padding: 20px; border-radius: var(--r-lg); border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-card); }
+.frx-tb-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.frx-tb-head h3 { margin: 0; font-size: 17px; }
+.frx-tb-seg { flex-shrink: 0; }
+.frx-tb-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; min-width: 0; }
+.frx-tb-col { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.frx-tb-label { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 800; letter-spacing: .02em; }
+.frx-tb-label.is-top { color: var(--color-positive); }
+.frx-tb-label.is-bot { color: var(--color-negative); }
+.frx-tb-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13.5px; font-variant-numeric: tabular-nums; border-radius: var(--r-md); overflow: hidden; }
+.frx-tb-table thead th { padding: 8px 10px; font-size: 11.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-secondary); background: var(--surface-alt); border-bottom: 1px solid var(--border); }
+.frx-tb-table tbody td { padding: 9px 10px; border-bottom: 1px solid var(--border); }
+.frx-tb-table tbody tr:last-child td { border-bottom: 0; }
+.frx-tb-table tbody tr:hover td { background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
+.frx-tb-table.is-top tbody { background: color-mix(in srgb, var(--color-positive) 5%, var(--surface)); }
+.frx-tb-table.is-bot tbody { background: color-mix(in srgb, var(--color-negative) 5%, var(--surface)); }
+th.frx-tb-rank, td.frx-tb-rank { width: 32px; text-align: center; font-weight: 800; color: var(--text-muted); }
+th.frx-tb-name, td.frx-tb-name { text-align: left; font-weight: 600; white-space: normal; word-break: break-word; }
+th.frx-tb-ret, td.frx-tb-ret { text-align: right; white-space: nowrap; font-weight: 700; min-width: 72px; }
+td.frx-tb-ret.is-top { color: var(--color-positive); }
+td.frx-tb-ret.is-bot { color: var(--color-negative); }
+@media (max-width: 640px) { .frx-tb-grid { grid-template-columns: 1fr; } }

@@ -1,7 +1,8 @@
 # Starts the Prosperr website server (Node.js: server/index.js). Same usage as before:
 #   powershell -ExecutionPolicy Bypass -File serve.ps1 [-Port 5173]
 # Serves http://localhost:<Port>/ (this PC only) and its /api endpoints (data from the Python pipeline, keys from .env).
-param([int]$Port = 5173)
+#   -Lan: also share on the office network with no sign-in (admin view): http://<this PC's IP>:<Port>/
+param([int]$Port = 5173, [switch]$Lan)
 
 function Find-Node {
   $onPath = Get-Command node -ErrorAction SilentlyContinue
@@ -26,6 +27,7 @@ if (-not $node) {
   exit 1
 }
 $serverArgs = @((Join-Path $PSScriptRoot "server\index.js"), "--port=$Port")
+if ($Lan) { $serverArgs += "--lan" }
 Set-Location $PSScriptRoot
 & $node @serverArgs
 exit $LASTEXITCODE

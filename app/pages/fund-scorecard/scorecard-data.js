@@ -10,6 +10,7 @@
 import { loadBenchmarkHistories, loadFundMetadata, loadNavHistories, loadPeerStats, loadValuationData } from "../../shared/market-data.js";
 import { RESEARCH_YEARS } from "../fund-research/research-config.js";
 import { isIndexFund } from "../../../calculation-engine/index.js";
+import { ETF_EQUITY_AMFI, ETF_PLAN, etfNameMatch } from "./scorecard-config.js";
 
 const cache = new Map();
 // Categories where each fund is rated vs its own peer-stats benchmark rather than a single category benchmark.
@@ -34,8 +35,11 @@ export function scorecardData(category, plan) {
 async function loadIndex(category, plan, market) {
   const all = market.schemes.filter((s) => s.plan === plan && s.active !== false && isIndexFund(s));
   const allStats = await loadPeerStats(all.map((s) => s.schemeCode));
-  const schemes = all.filter((s) => allStats?.funds?.[String(s.schemeCode)]?.benchmark?.code === category.index.code);
-  if (!schemes.length) return { error: `No ${plan} plan index funds tracking ${category.index.name} are listed.` };
+  // Index Funds & ETFs are one category: the ETFs tracking the same index join (one plan, so in both views).
+  const match = etfNameMatch(category.slug);
+  const etfs = match ? market.schemes.filter((s) => s.plan === ETF_PLAN && s.active !== false && ETF_EQUITY_AMFI.includes(s.category) && match(s.schemeName)) : [];
+  const schemes = [...all.filter((s) => allStats?.funds?.[String(s.schemeCode)]?.benchmark?.code === category.index.code), ...etfs];
+  if (!schemes.length) return { error: `No ${plan} plan index funds or ETFs tracking ${category.index.name} are listed.` };
   const codes = schemes.map((s) => s.schemeCode);
   const [navs, metadata, indices] = await Promise.all([
     loadNavHistories(codes, { years: RESEARCH_YEARS }), loadFundMetadata(codes), loadBenchmarkHistories([category.index.code], { years: RESEARCH_YEARS }),
@@ -51,9 +55,33 @@ async function loadIndex(category, plan, market) {
   return { asOf, funds, benchmark, peerStats: allStats, metadataAsOf: metadata.generatedAt ?? null };
 }
 
+/**
+ * ETF sub-category (scorecard-config ETF_SCORECARD): the listed ETFs of its AMFI categories (matched to the index by
+ * name for equity ETFs), each measured against the tracked index. ETFs have one plan, so the plan switch does not apply.
+ */
+async function loadEtf(category, market) {
+  const schemes = market.schemes.filter((s) => s.plan === ETF_PLAN && s.active !== false && category.amfi.includes(s.category)
+    && (!category.nameMatch || category.nameMatch(s.schemeName)));
+  if (!schemes.length) return { error: `No ETFs tracking ${category.index.name} are listed.` };
+  const codes = schemes.map((s) => s.schemeCode);
+  const [navs, metadata, indices, peerStats] = await Promise.all([
+    loadNavHistories(codes, { years: RESEARCH_YEARS }), loadFundMetadata(codes), loadBenchmarkHistories([category.index.code], { years: RESEARCH_YEARS }), loadPeerStats(codes),
+  ]);
+  if (navs.error) return { error: `NAV history is not available right now (${navs.error}).` };
+  if (!metadata) return { error: "Fund details (AUM) are not available right now — ETFs cannot be checked against the AUM condition." };
+  const benchmark = indices?.[category.index.code]?.series ?? null;
+  if (!benchmark) return { error: `The ${category.index.name} history is not available right now.` };
+  const funds = schemes.map((s) => ({ code: s.schemeCode, name: s.schemeName, scheme: s, series: navs.histories[s.schemeCode],
+    aum: metadata.funds?.[String(s.schemeCode)]?.aum ?? null, benchmarkSeries: benchmark })).filter((f) => f.series?.dates.length);
+  if (!funds.length) return { error: "None of these ETFs has stored NAV history yet." };
+  const asOf = funds.reduce((latest, f) => (f.series.last > latest ? f.series.last : latest), "");
+  return { asOf, funds, benchmark, peerStats, metadataAsOf: metadata.generatedAt ?? null };
+}
+
 async function load(category, plan) {
   const market = await loadValuationData();
   if (market.error) return { error: `The fund list could not be loaded: ${market.error}` };
+  if (category.etf) return loadEtf(category, market);
   if (category.kind === "index") return loadIndex(category, plan, market);
   const schemes = market.schemes.filter((s) => s.plan === plan && s.active !== false && category.amfi.includes(s.category));
   if (!schemes.length) return { error: `No ${plan} plan funds are listed in ${category.name}.` };

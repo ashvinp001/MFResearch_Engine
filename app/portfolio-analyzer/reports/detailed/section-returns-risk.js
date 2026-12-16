@@ -5,7 +5,7 @@ import { DASH, formatInr } from "../../../shared/format.js";
 import { benchmarkColumn, observations, returnsIntro, sourceNote, WHAT_THESE_MEAN } from "../detailed-copy.js";
 import { byFund, num2, pct1, rich, sectionWriter, titleCase } from "./page-layout.js";
 
-export function sectionReturnsRisk(stage, model, num) {
+export function sectionReturnsRisk(stage, model, num, { suggestions } = {}) {
   const w = sectionWriter(stage, { eyebrow: `SECTION ${num}`, title: "Returns & Risk", footer: `SECTION ${num}` });
   w.block(h("p", { class: "dr-intro" }, returnsIntro(model)));
 
@@ -93,6 +93,19 @@ export function sectionReturnsRisk(stage, model, num) {
       "."));
   }
   w.block(h("p", { class: "dr-source" }, sourceNote(model)));
+
+  if (suggestions?.length) {
+    const items = [...suggestions.filter((f) => (f.group ?? "info") !== "info"), ...suggestions.filter((f) => (f.group ?? "info") === "info")];
+    w.block(h("div", { class: "dr-sbox" },
+      h("div", { class: "dr-sbox-header" },
+        h("span", { class: "dr-sbox-star" }, "★"),
+        h("span", {}, "Suggestion Box")),
+      h("div", { class: "dr-sbox-body" },
+        ...items.map((f) => h("div", { class: "dr-sbox-item" },
+          f.title ? h("div", { class: "dr-sbox-title" }, f.title) : null,
+          h("p", { class: "dr-sbox-text" }, f.text),
+          f.items?.length ? h("ul", { class: "dr-sbox-list" }, f.items.map((item) => h("li", {}, item))) : null)))));
+  }
 }
 
 /** One short line on why only part of a fund is sold (v2.6: by the rule that cut it, or the advisor). */

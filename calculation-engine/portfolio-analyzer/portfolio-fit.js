@@ -184,6 +184,9 @@ function clearlyBehind(row, config) {
   return behind(e3, e5, e1) && behind(b3, b5, b1) && !Object.values(row.graded.pillars ?? {}).some((p) => p.state === "+");
 }
 
+/** A fund ranked top 2 in its AMFI category by 3Y return — protected from full exit even when MIXED. */
+const topInCategory = (r) => { const rank = r.stats?.rank3y, n = r.stats?.n3y; return isNum(rank) && isNum(n) && n >= 5 && rank <= 2; };
+
 /** Step 1: best first; the first STRONG fund free to take money leads its exposure, and the others give way to it. */
 function fundAgainstFund(rows, overlapOf, config) {
   // A fund the advisor set to Invest takes new money and leads its exposure, whatever its grade.
@@ -205,6 +208,7 @@ function fundAgainstFund(rows, overlapOf, config) {
     }
     row.behind = { lead, ...link };
     if (row.graded.grade !== "MIXED") continue;
+    if (topInCategory(row)) continue;
     if (link.kind === "stocks") row.fundSell = "overlap-weaker";
     else if (link.kind === "category" && clearlyBehind(row, config)) row.fundSell = "weakest-in-category";
   }
@@ -276,6 +280,7 @@ function applyLimits(rows, ctx, config) {
     // Smallest first, so where one fund of a kind must stay it is the largest (the least selling and tax); then weaker first.
     for (const r of [...rows].sort((a, b) => a.weightPct - b.weightPct || stronger(a, b))) {
       if ((many || f.cleanupKeepStrong) && r.graded.grade === "STRONG") continue;
+      if (topInCategory(r)) continue;
       if (!soldOut(r) && canSell(r) && tiny(r) && !onlyOfClass(r)) {
         if (cleanupLeft <= 0) { smallStaged = true; continue; }
         exit(r, { limit: "small", small: true, limitPct: cleanup, many });
@@ -359,7 +364,7 @@ function applyLimits(rows, ctx, config) {
       if (excess <= EPSILON) break;
       if (!canSell(r) || shielded(r, groupNow, t.limit)) continue;
       const isLast = kept().filter(t.test).length === 1;
-      if (!isLast && r.graded.grade !== "STRONG" && now(r) <= excess + EPSILON) exit(r, facts);
+      if (!isLast && r.graded.grade !== "STRONG" && !topInCategory(r) && now(r) <= excess + EPSILON) exit(r, facts);
       else trim(r, Math.max(0, now(r) - excess), facts);
     }
   }
@@ -444,7 +449,8 @@ function applyLimits(rows, ctx, config) {
     const lastOfClass = (r) => (["hybrid", "debt", "goldSilver"].includes(assetOf(r)) && list.filter((o) => assetOf(o) === assetOf(r)).length === 1)
       || (abroad(r) && list.filter(abroad).length === 1);
     const eligible = (r) => !r.invest && canSell(r) && !soldOut(r) && !lastOfClass(r)
-      && (r.graded.grade !== "STRONG" || (r.weightPct < smallPct && dup(r)));
+      && (r.graded.grade !== "STRONG" || (r.weightPct < smallPct && dup(r)))
+      && !topInCategory(r);
     const order = (r) => [r.weightPct < smallPct ? 0 : 1, overlapped(r) ? 0 : 1, heaviest && r.cap && dominant(r.cap) === heaviest ? 0 : 1, amcs.has(r.scheme?.amc) ? 0 : 1];
     const ranked = list.filter(eligible).sort((a, b) => order(a).reduce((d, x, i) => d || x - order(b)[i], 0) || stronger(a, b));
     if (!ranked.length) break;
@@ -1104,7 +1110,7 @@ export function suggestionBox(rows, plan, { totalRupees, pick, overlapOf }, conf
         items.push(`${LABEL[b]}: ${pct.toFixed(1)}% against ${m.target}% (${range}) — above the range; ${what}`);
       }
     }
-    if (items.length) add("balance", "gaps", "Portfolio gaps", "Your portfolio against the Prosperr Moderate model, after these changes. Filling these gaps with new money and SIPs brings it into line over the coming reviews:", items);
+    if (items.length) add("balance", "gaps", "Portfolio gaps", "Here is how your portfolio compares to its target allocation. Addressing the areas below — through fresh investments and systematic plans — will strengthen overall balance and diversification:", items);
   }
   // v2.3 (owner): the only overseas fund is kept however small, and new money is suggested for it, up to overseasSuggestPct.
   const abroad = themes.find((t) => t.id === "overseas");

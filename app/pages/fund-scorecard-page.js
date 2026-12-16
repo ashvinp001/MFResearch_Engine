@@ -16,7 +16,7 @@ import { ROUTES } from "../shared/site-config.js";
 import { EQUITY_CATEGORIES } from "./fund-research/research-config.js";
 import { OWN_INDEX_CATEGORIES, scorecardData } from "./fund-scorecard/scorecard-data.js";
 import { openPasswordDialog, openSettingsDialog } from "./fund-scorecard/settings-dialog.js";
-import { HOME_SECTIONS, HYBRID_CATEGORIES, INDEX_CARD, INDEX_GROUPS, INDEX_SCORECARD, SCORECARD_LIVE } from "./fund-scorecard/scorecard-config.js";
+import { ETF_HOME_LINK, ETF_PENDING, isEtfScheme, HOME_SECTIONS, HYBRID_CATEGORIES, OTHER_CATEGORIES, scorecardCategory, INDEX_CARD, INDEX_GROUPS, INDEX_SCORECARD, SCORECARD_LIVE } from "./fund-scorecard/scorecard-config.js";
 import { indexCloses, liveBand } from "../shared/live-band.js";
 import { openFundDialog } from "./fund-scorecard/fund-dialog.js";
 import { formatMeasure, quartilePill } from "./fund-scorecard/scorecard-parts.js";
@@ -96,11 +96,11 @@ function renderFundScorecardHome(view) {
   const BASE = ROUTES.FUND_SCORECARD;
 
   const catCard = (c) => {
-    const isLive = SCORECARD_LIVE.has(c.slug);
+    const isLive = SCORECARD_LIVE.has(c.slug) || Boolean(ETF_HOME_LINK[c.slug]);   // ETFs: Equity, Gold, Silver are rated on tracking
     const attrs = { style: { "--accent": `var(--${c.accent})` } };
     const inner = [
       h("span", { class: "fsc-cat-card-icon" }, Icon(c.icon, { size: 20, strokeWidth: 1.9 })),
-      h("span", { class: "fsc-cat-card-text" }, h("b", {}, c.name), h("small", {}, c.sub)),
+      h("span", { class: "fsc-cat-card-text" }, h("b", {}, c.name), h("small", {}, ETF_HOME_LINK[c.slug] ? `${c.sub} · rated on tracking` : c.sub)),
     ];
     return isLive
       ? h("a", { ...attrs, class: "fsc-cat-card", href: `${BASE}/${c.slug}` }, ...inner)
@@ -114,14 +114,18 @@ function renderFundScorecardHome(view) {
       h("p", {}, s.text));
     if (s.categories === "index") {
       // Index Funds: preview the families as 3 cards on the home page; clicking any → dedicated Index Funds page
+      // Index Funds & ETFs (one category): the index families (index funds and ETFs ranked together), Gold & Silver
+      // ETFs, and the ETF kinds still being mapped.
       const familyCards = INDEX_GROUPS.map((g) => {
-        const tone = g.family === "broad" ? "navy" : g.family === "factor" ? "violet" : "teal";
-        const icon = g.family === "broad" ? "building" : g.family === "factor" ? "sparkle" : "pie";
-        return h("a", { class: "fsc-cat-card", href: `${BASE}/index-funds`, style: { "--accent": `var(--${tone})` } },
+        const tone = g.family === "broad" ? "navy" : g.family === "factor" ? "violet" : g.family === "commodity" ? "amber" : "teal";
+        const icon = g.family === "broad" ? "building" : g.family === "factor" ? "sparkle" : g.family === "commodity" ? "sparkle" : "pie";
+        const href = g.family === "commodity" ? `${BASE}/${g.items[0].slug}` : `${BASE}/${g.items[0].slug}`;
+        return h("a", { class: "fsc-cat-card", href, style: { "--accent": `var(--${tone})` } },
           h("span", { class: "fsc-cat-card-icon" }, Icon(icon, { size: 20, strokeWidth: 1.9 })),
-          h("span", { class: "fsc-cat-card-text" }, h("b", {}, g.title), h("small", {}, `${g.items.length} ${g.items.length === 1 ? "index" : "indices"}`)));
+          h("span", { class: "fsc-cat-card-text" }, h("b", {}, g.title),
+            h("small", {}, g.family === "commodity" ? "ETFs · rated on tracking" : `${g.items.length} ${g.items.length === 1 ? "index" : "indices"} · index funds + ETFs`)));
       });
-      return h("section", { class: "fsc-home-section" }, heading, h("div", { class: "fsc-cat-cards" }, ...familyCards));
+      return h("section", { class: "fsc-home-section" }, heading, h("div", { class: "fsc-cat-cards" }, ...familyCards, ...ETF_PENDING.map(catCard)));
     }
     return h("section", { class: "fsc-home-section" }, heading, h("div", { class: "fsc-cat-cards" }, ...s.categories.map(catCard)));
   });
@@ -140,11 +144,12 @@ function renderFundScorecardHome(view) {
 }
 
 const isHybrid = (c) => HYBRID_CATEGORIES.some((h) => h.slug === c?.slug);
+const isOther = (c) => OTHER_CATEGORIES.some((o) => o.slug === c?.slug);
 
 export function renderFundScorecardPage(view, slug = null) {
   const fromSlug = slug
     ? (slug === "index-funds" ? INDEX_SCORECARD[0]
-      : EQUITY_CATEGORIES.find((c) => c.slug === slug) ?? HYBRID_CATEGORIES.find((c) => c.slug === slug) ?? INDEX_SCORECARD.find((c) => c.slug === slug) ?? null)
+      : scorecardCategory(slug, EQUITY_CATEGORIES))
     : null;
   if (!slug) { renderFundScorecardHome(view); return; }
   const defaultCat = fromSlug ?? EQUITY_CATEGORIES[0];
@@ -177,8 +182,7 @@ export function renderFundScorecardPage(view, slug = null) {
             h("div", { class: "fsc-idx-tiles" }, g.items.map((c) => indexTile(c, c === state.category, state.indexCloses?.[c.code]?.series, pick(c))))))));
       return;
     }
-    const inHybrid = isHybrid(state.category);
-    const chipList = inHybrid ? HYBRID_CATEGORIES : EQUITY_CATEGORIES;
+    const chipList = isHybrid(state.category) ? HYBRID_CATEGORIES : isOther(state.category) ? OTHER_CATEGORIES : EQUITY_CATEGORIES;
     const liveCats = chipList.filter((c) => SCORECARD_LIVE.has(c.slug));
     const soonCats = chipList.filter((c) => !SCORECARD_LIVE.has(c.slug));
     const card = (c, on, sub, onclick, i) => h("button", { type: "button", role: "tab", class: `fsc-cat-card${on ? " is-on" : ""}`, "aria-selected": String(on),
@@ -189,7 +193,7 @@ export function renderFundScorecardPage(view, slug = null) {
       on ? h("span", { class: "fsc-cat-card-check" }, Icon("check", { size: 14, strokeWidth: 3 })) : null);
     chips.replaceChildren(...[
       h("div", { class: "fsc-cat-cards", role: "tablist", "aria-label": "Category" },
-        liveCats.map((c, i) => card(c, c === state.category, `vs ${c.benchmark.name}`, pick(c), i))),
+        liveCats.map((c, i) => card(c, c === state.category, isOther(c) ? "vs own benchmark" : `vs ${c.benchmark.name}`, pick(c), i))),
       soonCats.length ? h("div", { class: "fsc-soon-row" },
         h("span", { class: "fsc-soon-label" }, Icon("refresh", { size: 13, strokeWidth: 2.2 }), "Mapping in progress"),
         soonCats.map((c) => h("button", { type: "button", role: "tab", class: `fsc-soon-pill${c === state.category ? " is-on" : ""}`, "aria-selected": String(c === state.category),
@@ -264,16 +268,17 @@ export function renderFundScorecardPage(view, slug = null) {
     const c = state.category;
     const own = OWN_INDEX_CATEGORIES.has(c.slug) || Boolean(c.ownBenchmark);
     const idxFamily = INDEX_GROUPS.find((g) => g.family === c.family);
-    const eyebrow = isIndex(c) ? `Index Funds · ${idxFamily?.title ?? ""}` : isHybrid(c) ? "Hybrid · SEBI category" : "Equity · SEBI category";
+    const eyebrow = isIndex(c) ? `Index Funds & ETFs · ${idxFamily?.title ?? ""}` : isHybrid(c) ? "Hybrid · SEBI category" : isOther(c) ? "Other Funds · SEBI category" : "Equity · SEBI category";
     head.replaceChildren(
       h("div", {},
         h("div", { class: "ds-eyebrow" }, eyebrow),
-        h("h2", {}, isIndex(c) ? `${c.name} Index Funds — Scorecard` : `${c.name} Funds — Scorecard`),
-        h("p", {}, isIndex(c) ? ["Every fund here tracks ", h("strong", {}, c.name), " — rated on how closely it follows the index: tracking difference, tracking error, consistency and fund size."]
+        h("h2", {}, c.etf ? `${c.name} ETFs — Scorecard` : isIndex(c) ? `${c.name} Index Funds & ETFs — Scorecard` : `${c.name} Funds — Scorecard`),
+        h("p", {}, c.etf ? ["Every ETF here tracks ", h("strong", {}, c.index.name), " — rated on how closely its NAV follows it: tracking difference, tracking error, consistency and fund size. ETFs have a single plan."]
+          : isIndex(c) ? ["Every index fund and ETF here tracks ", h("strong", {}, c.name), " — ranked together on how closely each follows the index: tracking difference, tracking error, consistency and fund size. ETFs have one plan, so they appear in both plan views."]
           : own && commonBenchmarkName ? ["Each fund is measured against its own benchmark. Most common: ", h("strong", {}, commonBenchmarkName), "."]
           : own ? "Each fund is measured against its own benchmark."
           : ["Benchmark for alpha, beta, capture and excess return: ", h("strong", {}, c.benchmark.name), "."])),
-      h("div", { class: "fsc-head-end" }, isLive(c) ? planToggle : null,
+      h("div", { class: "fsc-head-end" }, isLive(c) && !c.etf ? planToggle : null,
         asOf ? h("span", { class: "frx-data-date" }, Icon("calendar", { size: 14, strokeWidth: 2.2 }), "Data as on ", h("strong", {}, formatDate(asOf))) : null));
   }
 
@@ -325,7 +330,7 @@ export function renderFundScorecardPage(view, slug = null) {
       return h("article", { class: `fsc-medal is-${medals[i]}`, role: "button", tabindex: "0", "aria-label": `${r.name}: open full analysis`, onclick: open,
         onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } } },
         h("header", { class: "fsc-medal-top" },
-          h("div", { class: "fsc-medal-title" }, h("span", { class: "fsc-medal-rank" }, `Rank ${r.rank}`), h("h3", {}, r.name)),
+          h("div", { class: "fsc-medal-title" }, h("span", { class: "fsc-medal-rank" }, `Rank ${r.rank}`, isEtfScheme(byCode.get(r.code)?.scheme) ? h("span", { class: "fsc-etf-tag is-dark" }, "ETF") : null), h("h3", {}, r.name)),
           h("div", { class: "fsc-medal-score" }, h("b", {}, r.score.toFixed(1)), h("span", {}, "out of 100"))),
         h("dl", { class: "fsc-medal-facts" },
           h("div", {}, h("dt", {}, "Quartile"), h("dd", {}, quartilePill(r.quartile))),
@@ -352,7 +357,7 @@ export function renderFundScorecardPage(view, slug = null) {
       const open = state.open.has(r.code);
       const row = h("tr", { class: `fsc-row${open ? " is-open" : ""}`, tabindex: "0", "aria-expanded": String(open) },
         h("td", { class: "fsc-rank" }, String(r.rank)),
-        h("th", { scope: "row", class: "fsc-name" }, r.name, !ownBench && byCode.get(r.code)?.benchmarkName ? h("small", {}, `vs ${byCode.get(r.code).benchmarkName}`) : null),
+        h("th", { scope: "row", class: "fsc-name" }, r.name, isEtfScheme(byCode.get(r.code)?.scheme) ? h("span", { class: "fsc-etf-tag" }, "ETF") : null, !ownBench && byCode.get(r.code)?.benchmarkName ? h("small", {}, `vs ${byCode.get(r.code).benchmarkName}`) : null),
         h("td", {}, h("div", { class: "fsc-score" }, h("b", {}, r.score.toFixed(1)), h("span", { class: `fsc-bar is-q${r.quartile}` }, h("i", { style: { width: `${r.score}%` } })))),
         h("td", {}, quartilePill(r.quartile)),
         h("td", {}, pillarProfile(r, pillars, card.weights)),
@@ -450,7 +455,9 @@ export function renderFundScorecardPage(view, slug = null) {
       return h("details", { class: "fsc-card fsc-method" },
         h("summary", {}, h("h3", {}, "How the score is calculated")),
         h("ol", {},
-          h("li", {}, `Only funds whose verified benchmark is ${category.name} are compared, and only those that meet every condition are rated; the rest are listed as Not rated with the reason.`),
+          h("li", {}, category.etf
+            ? `Only ETFs whose verified benchmark is ${category.index.name} are compared, and only those that meet every condition are rated; the rest are listed as Not rated with the reason.`
+            : `Index funds whose verified benchmark is ${category.name} and the ETFs tracking it (matched by the index in the scheme name) are ranked together, and only those that meet every condition are rated; the rest are listed as Not rated with the reason.`),
           h("li", {}, "Tracking difference: the fund's return minus the index's over 1 year and 3 years (p.a.) at the fund's latest NAV — closer to zero is better."),
           h("li", {}, "Tracking error: how far the fund's daily returns stray from the index's, over 1 and 3 years (annualised) — lower is better."),
           h("li", {}, "Tracking consistency: how steady the rolling 1-year tracking difference has been over the last 12 month-ends; fund quality: AUM."),
