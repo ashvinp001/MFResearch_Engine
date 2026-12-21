@@ -13,7 +13,7 @@
 
 import { h } from "../../design-system/components/dom.js";
 import { lastMove, recentPoints, TRACKED_INDICES } from "../../calculation-engine/index.js";
-import { loadBenchmarkHistories, loadValuationData } from "./market-data.js";
+import { loadBenchmarkHistories, loadNseIndices, loadValuationData } from "./market-data.js";
 import { formatDate } from "./format.js";
 
 const PARTICLES = 46;
@@ -66,11 +66,13 @@ function marketLine(series, className) {
     h("path", { d: `M${[...part(0), ...part(2400)].join("L")}` }));
 }
 
-function tickerItem({ name, series }) {
+function tickerItem({ name, series, nseData }) {
   const move = lastMove(series);
-  const up = move.change >= 0;
-  return h("span", { class: "live-tick-item" }, h("b", {}, name), number.format(move.value),
-    h("span", { class: up ? "is-up" : "is-down" }, `${up ? "▲ +" : "▼ −"}${Math.abs(move.change * 100).toFixed(2)}%`));
+  const value = nseData?.value ?? move.value;
+  const change = nseData ? nseData.percentChange / 100 : move.change;
+  const up = change >= 0;
+  return h("span", { class: "live-tick-item" }, h("b", {}, name), number.format(value),
+    h("span", { class: up ? "is-up" : "is-down" }, `${up ? "▲ +" : "▼ −"}${Math.abs(change * 100).toFixed(2)}%`));
 }
 
 function updatedText(generatedAt) {
@@ -81,14 +83,14 @@ function updatedText(generatedAt) {
   return `Data updated ${formatDate(day)}, ${time}`;
 }
 
-let market = null;    // { indices, updated } once loaded: reused on every later visit to the page
+let market = null;    // { indices, nse, updated } once loaded: reused on every later visit to the page
 let loading = null;   // the load in progress, shared by everyone who asks
 
 function loadMarket() {
   loading ??= (async () => {
-    const [indices, valuation] = await Promise.all([loadBenchmarkHistories(TRACKED_INDICES.map((index) => index.code), { years: 1 }), loadValuationData()]);
+    const [indices, valuation, nse] = await Promise.all([loadBenchmarkHistories(TRACKED_INDICES.map((index) => index.code), { years: 1 }), loadValuationData(), loadNseIndices()]);
     const generatedAt = valuation.latestNavs?.generatedAt;
-    const loaded = { indices, updated: generatedAt ? updatedText(generatedAt) : null };
+    const loaded = { indices, nse, updated: generatedAt ? updatedText(generatedAt) : null };
     if (indices) market = loaded;
     else loading = null;   // a failed load is tried again on the next visit
     return loaded;
@@ -108,13 +110,13 @@ export function liveBand() {
   const pulse = h("span", { class: "live-pulse" }, h("i", { "aria-hidden": "true" }), h("span", {}, " "));
   const ticker = h("section", { class: "live-ticker", "aria-label": "Index closes" });
 
-  function fill({ indices, updated }, instant) {
+  function fill({ indices, nse, updated }, instant) {
     const mode = instant ? " is-instant" : "";
     if (updated) { pulse.lastChild.textContent = updated; pulse.className = `live-pulse is-ready${mode}`; }
     if (!indices) { ticker.remove(); return; }
     const chart = [marketCandles(indices[CANDLE_CODE]?.series), marketLine(indices[SECOND_LINE_CODE]?.series, "is-second"), marketLine(indices[CANDLE_CODE]?.series, "is-first")].filter(Boolean);
     if (chart.length) layer.append(h("div", { class: `live-chart${mode}` }, chart));
-    const items = TICKER.map((index) => ({ name: index.name, series: indices[index.code]?.series })).filter((item) => lastMove(item.series));
+    const items = TICKER.map((index) => ({ name: index.name, series: indices[index.code]?.series, nseData: nse?.indices?.[index.code] ?? null })).filter((item) => lastMove(item.series));
     if (!items.length) { ticker.remove(); return; }
     const closeDate = items.reduce((latest, item) => (item.series.last > latest ? item.series.last : latest), "");
     ticker.classList.add("is-ready");

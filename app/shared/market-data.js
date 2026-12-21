@@ -174,6 +174,21 @@ export async function saveModelPicks({ basketId, quarter, A, B, swaps, mix }, pa
 }
 
 /**
+ * Latest price-index close values from NSE India (GET /api/nse-indices): the NIFTY indices stored
+ * by Pulse are TRI (correct for fund comparison), but the Market Pulse and Live Band need price
+ * return values. → { indices: { OB48: { name, value, previousClose, change, percentChange } }, asOf, source } | null.
+ * Never throws; returns null when unavailable (the caller falls back to TRI data).
+ */
+export async function loadNseIndices() {
+  try {
+    const body = await fetchJson("/api/nse-indices");
+    return body?.indices && Object.keys(body.indices).length > 0 ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Daily benchmark prices (last 5 years) for these benchmark codes (GET /api/benchmark-history): Pulse's, and
  * our own (SBGOLD, SBGS, SB<pulse code> — data-pipeline/benchmark_blends.py)
  * → { [code]: { name, series } } | null when unavailable. Never throws.

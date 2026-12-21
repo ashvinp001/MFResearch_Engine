@@ -8,7 +8,7 @@
 
 import { h } from "../../../design-system/components/dom.js";
 import { lastMove, recentPoints } from "../../../calculation-engine/index.js";
-import { loadBenchmarkHistories, loadNavHistories } from "../../shared/market-data.js";
+import { loadBenchmarkHistories, loadNavHistories, loadNseIndices } from "../../shared/market-data.js";
 import { formatDate } from "../../shared/format.js";
 import { INDEX_FAMILIES, MARKET_INDICES } from "./research-config.js";
 
@@ -24,11 +24,12 @@ export function indexStrip() {
   (async () => {
     const codes = MARKET_INDICES.filter((i) => i.kind === "index").map((i) => i.code);
     const navCodes = MARKET_INDICES.filter((i) => i.kind === "nav").map((i) => i.code);
-    const [indices, navs] = await Promise.all([loadBenchmarkHistories(codes, { years: 1 }), loadNavHistories(navCodes, { years: 1 })]);
+    const [indices, navs, nse] = await Promise.all([loadBenchmarkHistories(codes, { years: 1 }), loadNavHistories(navCodes, { years: 1 }), loadNseIndices()]);
     let latest = null;
     for (const index of MARKET_INDICES) {
       const series = index.kind === "index" ? indices?.[index.code]?.series : navs?.histories?.[index.code];
-      cards.get(index.name).replaceWith(card(index, series ?? null));
+      const price = nse?.indices?.[index.code] ?? null;
+      cards.get(index.name).replaceWith(card(index, series ?? null, price));
       if (series && (!latest || series.last > latest)) latest = series.last;
     }
     element.querySelector(".frx-asof").textContent = latest ? `Closing values as on ${formatDate(latest)} · updated daily` : "Index data is not available right now";
@@ -36,16 +37,19 @@ export function indexStrip() {
   return element;
 }
 
-function card(index, series) {
+function card(index, series, priceData = null) {
   const move = series ? lastMove(series) : null;
-  const up = move ? move.change >= 0 : null;
-  const points = move ? move.value - move.previous : null;
-  return h("article", { class: `frx-index is-${index.family}${move ? (up ? " is-up" : " is-down") : ""}`, role: "listitem", title: index.source ?? null },
+  const value = priceData?.value ?? move?.value;
+  const pctChange = priceData ? priceData.percentChange / 100 : move?.change;
+  const points = priceData?.change ?? (move ? move.value - move.previous : null);
+  const up = pctChange != null ? pctChange >= 0 : null;
+  const hasData = value != null;
+  return h("article", { class: `frx-index is-${index.family}${hasData ? (up ? " is-up" : " is-down") : ""}`, role: "listitem", title: index.source ?? null },
     h("div", { class: "frx-index-name" }, index.name),
-    h("div", { class: "frx-index-value" }, move ? `${index.kind === "nav" ? "₹" : ""}${number.format(move.value)}` : series === null ? "…" : "—"),
+    h("div", { class: "frx-index-value" }, hasData ? `${index.kind === "nav" ? "₹" : ""}${number.format(value)}` : series === null ? "…" : "—"),
     h("div", { class: "frx-index-move" },
-      move ? h("span", { class: "frx-index-chip" }, `${up ? "▲" : "▼"} ${up ? "+" : "−"}${Math.abs(move.change * 100).toFixed(2)}%`) : null,
-      move ? h("span", {}, `${up ? "+" : "−"}${number.format(Math.abs(points))} today`) : " "),
+      hasData ? h("span", { class: "frx-index-chip" }, `${up ? "▲" : "▼"} ${up ? "+" : "−"}${Math.abs(pctChange * 100).toFixed(2)}%`) : null,
+      hasData && points != null ? h("span", {}, `${up ? "+" : "−"}${number.format(Math.abs(points))} today`) : " "),
     series ? sparkline(recentPoints(series, 30), `${index.name}: last 30 days`) : h("div", { class: "frx-spark is-empty" }),
     h("div", { class: "frx-index-foot" },
       h("span", {}, index.note ?? "30-day trend"),

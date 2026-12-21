@@ -79,6 +79,28 @@ async function latestNav({ res }) {
   }
 }
 
+// GET /api/nse-indices -> latest price-index close values from NSE India (Market Pulse / Live Band display).
+// PulseDB stores TRI for NIFTY indices; NSE provides the price return values users expect. Cached 15 min.
+const nseCache = { body: null, at: 0 };
+let nseFlight = null;
+async function nseIndices({ res }) {
+  try {
+    if (!nseCache.body || Date.now() - nseCache.at >= ANSWER_TTL_MS) {
+      nseFlight ??= runPipeline("nse_indices.py", []).then(({ stdout }) => {
+        if (!stdout) throw new Error("nse_indices.py returned nothing");
+        nseCache.body = stdout;
+        nseCache.at = Date.now();
+        return stdout;
+      }).finally(() => { nseFlight = null; });
+      await nseFlight;
+    }
+    sendJson(res, 200, nseCache.body);
+  } catch (error) {
+    log(`nse-indices: ${error.message}`);
+    sendJson(res, 200, '{"indices":{},"error":"NSE data is not available right now"}');
+  }
+}
+
 // /api/scorecard-settings — GET for both logins (the team's Portfolio Builder ranks funds with the owner's settings, so
 // both see the same lists; the reply says whether the visitor may edit). Changes: admin only (app.js refuses a team login). POST save, /verify and /password: admin, and the pipeline script also checks the edit password.
 const SETTINGS_COMMANDS = {
@@ -131,6 +153,7 @@ const GET_ROUTES = {
     invalid: "isins must be a comma-separated list of ISINs", unavailable: "Fund holdings are not available right now",
   }),
   "/api/latest-nav": latestNav,
+  "/api/nse-indices": nseIndices,
 };
 
 // Optional routes kept out of the repository (the research assistant, assistant-routes.js): used when the file is
