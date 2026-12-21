@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { ENV_FILE } from "../config.js";
 
-const FROM_ENVIRONMENT = /^(SUPABASE_|PULSE_|ADMIN_|TEAM_|SCORECARD_)|^SITE_PASSWORD$/;
+const FROM_ENVIRONMENT = /^(SUPABASE_|PULSE_|ADMIN_|TEAM_|SCORECARD_|PLANNER_)|^SITE_PASSWORD$/;
 
 export function readEnv(file = ENV_FILE) {
   const values = {};

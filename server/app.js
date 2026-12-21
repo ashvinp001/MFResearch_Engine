@@ -7,6 +7,7 @@ import { readBody, sendJson, sendText } from "./lib/http.js";
 import { log } from "./lib/logger.js";
 import { clientAddress, isLoopback, isPrivateAddress } from "./lib/network.js";
 import { handleApi } from "./routes/api.js";
+import { handlePlanner } from "./routes/planner.js";
 import { serveStatic } from "./routes/static.js";
 import { ROLES, teamGate } from "./routes/team-auth.js";
 
@@ -43,6 +44,7 @@ export async function handleRequest(req, res) {
       return sendText(res, 200, "ok");
     }
 
+    if (await handlePlanner(ctx)) return;
     if (await handleApi(ctx)) return;
     if (req.method !== "GET" && req.method !== "HEAD") return sendText(res, 405, "Method not allowed");
     await serveStatic(ctx);

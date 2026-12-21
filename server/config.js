@@ -39,6 +39,7 @@ export const TEAM = {
 export const LIMITS = {
   loginBody: 2048,
   settingsBody: 4096,
+  plannerBody: 256 * 1024,   // a prospect plan, as sent to the planner
   testResultsBody: 5 * 1024 * 1024,
   pythonTimeoutMs: 180_000,
   pythonOutput: 256 * 1024 * 1024,
