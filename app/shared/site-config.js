@@ -11,6 +11,8 @@ export const ROUTES = Object.freeze({
   FUND_SCORECARD: "#/fund-scorecard",
   MODEL_PORTFOLIO: "#/model-portfolio",
   CALCULATORS: "#/calculators",
+  // The Goal Planner is its own page (the partner planner), not a hash route on this site.
+  GOAL_PLANNER: "/plans/prospect/step/1",
 });
 
 // accent = a brand palette token name; each tab carries its own colour.
@@ -21,6 +23,7 @@ export const SITE_NAV = [
   { label: "Fund Scorecard", href: ROUTES.FUND_SCORECARD, icon: "trend", accent: "violet" },
   { label: "Portfolio Builder", href: ROUTES.MODEL_PORTFOLIO, icon: "layers", accent: "amber" },
   { label: "Calculators", href: ROUTES.CALCULATORS, icon: "calculator", accent: "teal" },
+  { label: "Goal Planner", href: ROUTES.GOAL_PLANNER, icon: "wallet", accent: "green" },
 ];
 
 export const SITE_FOOTER = {
