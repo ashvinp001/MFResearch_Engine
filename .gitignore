@@ -31,3 +31,6 @@ Thumbs.db
 # Node.js
 node_modules/
 npm-debug.log*
+
+# planner-web/ is the built planner page (large; built locally, never committed)
+planner-web/
