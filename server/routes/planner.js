@@ -25,7 +25,9 @@ export async function handlePlanner(ctx, { env = readEnv(), fetchImpl = fetch } 
   const { req, res, pathname } = ctx;
   if (!pathname.startsWith("/api/planner/")) return false;
 
-  const route = ROUTES[`${req.method} ${pathname}`];
+  // The app calls /api/planner/financial_plans/<route>; the short form /api/planner/<route> is accepted too.
+  const short = pathname.replace(/^\/api\/planner\/financial_plans\//, "/api/planner/");
+  const route = ROUTES[`${req.method} ${short}`];
   if (!route) { sendJson(res, 404, { error: "Not a planner route" }); return true; }
   if (!plannerConfigured(env)) { sendJson(res, 503, { error: "The planner is not configured on this server" }); return true; }
 
