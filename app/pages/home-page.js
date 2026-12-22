@@ -176,6 +176,7 @@ function toolCards() {
   const scoreArt = h("div", { class: "hx-art-bars" }, [100, 82, 66, 52].map((w, i) => h("span", { style: { "--w": `${w}%`, "--i": i } }, h("b", {}, `#${i + 1}`), h("i"))));
   const researchArt = h("div", { class: "hx-art-chips" }, EQUITY_CATEGORIES.slice(0, 8).map((c, i) => h("span", { style: { "--i": i } }, c.name)));
   const builderArt = h("div", { class: "hx-art-cols" }, [34, 52, 72, 96].map((v, i) => h("i", { style: { "--h": `${v}%`, "--i": i } })));
+  const goalArt = h("div", { class: "hx-art-cols" }, [45, 62, 80, 100].map((v, i) => h("i", { style: { "--h": `${v}%`, "--i": i } })));
   const calcArt = h("div", { class: "hx-art-calc" },
     h("div", { class: "hx-keypad" }, h("i", { class: "is-screen" }), ...Array.from({ length: 6 }, (_, i) => h("i", { class: i === 5 ? "is-eq" : "" }))),
     SVG({ viewBox: "0 0 100 70", width: 110, height: 76 }, h("path", { d: "M4 66 C40 62 62 40 96 4", class: "hx-art-curve" })));
@@ -187,7 +188,8 @@ function toolCards() {
     scorecard,
     card("", ROUTES.FUND_RESEARCH, "blue", researchArt, "Fund Research", "Returns, risk and holdings for every category, on live NAVs."),
     card("", ROUTES.MODEL_PORTFOLIO, "amber", builderArt, "Portfolio Builder", `${MODEL_PORTFOLIOS.length} risk-based baskets from the top of the Scorecard, with a client PDF.`),
-    card("", ROUTES.CALCULATORS, "teal", calcArt, "Calculators", `SIP, retirement, EMI and ${CALCULATORS.length - 3} more — answers in plain words.`));
+    card("", ROUTES.CALCULATORS, "teal", calcArt, "Calculators", `SIP, retirement, EMI and ${CALCULATORS.length - 3} more — answers in plain words.`),
+    card("", ROUTES.GOAL_PLANNER, "green", goalArt, "Financial Planning", "Plan retirement and your goals: the SIP you need, what you can spare, and a PDF or Excel plan for the client."));
   // A tool card leans gently towards the pointer.
   if (!calm()) {
     grid.addEventListener("pointermove", (e) => {

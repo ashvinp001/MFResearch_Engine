@@ -9,6 +9,8 @@ const shot = (page, name) => page.screenshot({ path: `e2e/screenshots/${name}.pn
 const next = (page) => page.getByRole("button", { name: "Next", exact: true }).click();
 
 async function signIn(page) {
+  // The sign-in page also marks the tab as signed in (sessionStorage); the site checks it.
+  await page.addInitScript(() => sessionStorage.setItem("prosperr-tab-signed-in", "1"));
   const res = await page.request.post("/__login", { data: { id: "team", password: TEAM_PASSWORD } });
   expect(res.status()).toBe(200);
 }
@@ -105,4 +107,12 @@ test("the filled Excel workbook downloads from the result", async ({ page }) => 
   const toast = await page.getByText("Workbook downloaded", { exact: true }).isVisible().catch(() => false);
   console.log("WORKBOOK TOAST VISIBLE", toast);
   await shot(page, "10-workbook-downloaded");
+});
+
+test("the Goal Planner link in the site menu opens the planner", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/");
+  await page.locator("a", { hasText: "Goal Planner" }).first().click();
+  await expect(page).toHaveURL(/\/plans\/prospect\/step\/1$/);
+  await expect(page.getByText("Plan for a new customer")).toBeVisible({ timeout: 30_000 });
 });
